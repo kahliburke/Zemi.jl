@@ -57,6 +57,13 @@ jobs:
           until curl -s localhost:11434/api/tags > /dev/null; do sleep 1; done
           ollama pull qwen3-embedding:4b
       - run: node demo/screenshots.mjs
+      # The explore page's tour (demo/tour.mjs), recorded on a machine with a GPU and kept in the docs-assets
+      # release, served beside the guide. Without it the guide is built all the same, the video missing.
+      - name: The explore tour from the docs-assets release
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release download docs-assets --pattern 'explore-tour.*' --dir guide/src/public/video --clobber
       # Kept in a release rather than the repository, at addresses that stay, for the README. Only the
       # README reads them, so the guide is built and deployed even when GitHub refuses an upload.
       - name: Screenshots to the docs-assets release
