@@ -283,9 +283,9 @@ function askDeep(id: string): Promise<Near[]> {
 }
 // A document's nearest drawn while part of a colour scale is shown: those of its deeper list within the part
 // (its ten nearest until the list comes).
-function nearInRange(id: string) {
+function nearInRange(id: string, k = NEAR_SHOWN) {
   if (!narrowed.value || !id) return []
-  return (deepOf.value.get(id) ?? nearOf.value.get(id) ?? []).filter(x => !ablated(x.node) && visibleNode(x.node)).slice(0, 8)
+  return (deepOf.value.get(id) ?? nearOf.value.get(id) ?? []).filter(x => !ablated(x.node) && visibleNode(x.node)).slice(0, k)
 }
 // How many of the selected document's deeper list are in the part shown, for its card.
 const inRangeNote = computed(() => {
@@ -474,6 +474,8 @@ function shade(n: Node) {
     const t = standing.value.get(n.id)
     return t === undefined ? c : mix(isDark.value ? '#111116' : '#fafafa', c, 0.38 + 0.62 * t)
   }
+  // A document looked at with ⌥: all but its neighbourhood faded well back.
+  if (peeked.value) return peeked.value.has(n.id) ? c : mix(isDark.value ? '#111116' : '#fafafa', c, 0.22)
   // A document selected: the rest keep their colours, a little faded; its ring and lines mark it out.
   if (selected.value && selected.value.id !== n.id && !near.value.has(n.id)) return mix(isDark.value ? '#111116' : '#fafafa', c, 0.6)
   return c
@@ -597,9 +599,12 @@ function graphData() {
 function linkColour(l: GLink) {
   if (narrowed.value && (ablated(byId.value.get(endId(l.source))) || ablated(byId.value.get(endId(l.target)))))
     return isDark.value ? 'rgba(200,200,255,0.06)' : 'rgba(60,60,140,0.06)'
-  if (l.kind === 'similar') return isDark.value ? 'rgba(200,200,255,0.45)' : 'rgba(60,60,140,0.4)'
+  // Looked at with ⌥: its own links bright, every other one faint.
+  const peeking = peek.value && !touches(l, peek.value.id)
+  if (l.kind === 'similar') return peeking ? (isDark.value ? 'rgba(200,200,255,0.07)' : 'rgba(60,60,140,0.07)')
+                                           : isDark.value ? 'rgba(200,200,255,0.45)' : 'rgba(60,60,140,0.4)'
   const c = LINK_COLOURS[l.kind] ?? '#999'
-  if (peek.value && touches(l, peek.value.id)) return c + 'ff'
+  if (peek.value) return peeking ? c + '18' : c + 'ff'
   return selected.value && !touches(l, selected.value.id) ? c + '40' : c + 'b0'
 }
 // On the map, a peeked document's links twice as wide as the rest.
@@ -1558,7 +1563,16 @@ watch([pairs, showPairs], () => {
 function goPair(p: Pair) { go(p.a); setTimeout(() => { selected.value = p.a }, 50) }
 const nearSelected = computed(() => (nearOf.value.get(selected.value?.id ?? '') ?? []).slice(0, 8))
 // The lit document's nearest in meaning drawn on the map: those within the part of the colour scale shown.
-const nearLit = computed(() => narrowed.value ? nearInRange(lit.value?.id ?? '') : (nearOf.value.get(lit.value?.id ?? '') ?? []).slice(0, 8))
+// How many of a document's nearest are drawn from it: more for one looked at with ⌥, whose neighbourhood
+// is all that is lit.
+const NEAR_SHOWN = 8, NEAR_PEEKED = 15
+const nearLit = computed(() => {
+  const k = peek.value ? NEAR_PEEKED : NEAR_SHOWN
+  return narrowed.value ? nearInRange(lit.value?.id ?? '', k) : (nearOf.value.get(lit.value?.id ?? '') ?? []).slice(0, k)
+})
+// A document looked at with ⌥, with its links and the nearest drawn from it: the rest are dimmed.
+const peeked = computed(() => !peek.value ? null :
+  new Set([peek.value.id, ...nearLit.value.map(x => x.node.id), ...(linksOf.value.get(peek.value.id) ?? []).map(x => x.node.id)]))
 const linkedSelected = computed(() => linksOf.value.get(selected.value?.id ?? '') ?? [])
 </script>
 
