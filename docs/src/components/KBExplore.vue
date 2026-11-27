@@ -1323,15 +1323,17 @@ function settle(was: View | null, same = false) {
   drawnView = view.value
   if (was) applyView(was)
   if (same) { keepSelected(false); return }
-  setTimeout(() => keepSelected() || frameAll(900), was ? 0 : 300)
+  // A view drawn afresh has no zoom of its own yet: the selected document is gone to close in, as when
+  // the page opens on it.
+  setTimeout(() => keepSelected(true, !was) || frameAll(900), was ? 0 : 300)
 }
 // After the map is drawn again (another view, layout or theme), the selected document stays selected and
-// in view; false when there is none on this map to keep.
-function keepSelected(move = true) {
+// in view (`zoomIn`: closer, see `go`); false when there is none on this map to keep.
+function keepSelected(move = true, zoomIn = false) {
   const n = selected.value && byId.value.get(selected.value.id)
   if (!n || !graph?.graphData().nodes.some((x: GNode) => x.id === n.id && placed(x))) return false
   selected.value = n
-  if (move) go(n, false, false)
+  if (move) go(n, false, zoomIn)
   restyle()
   return true
 }
