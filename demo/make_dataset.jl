@@ -23,6 +23,12 @@ K.ensure_qdrant(kb.config) || error("Qdrant is not answering at $(K.Qdrant.url()
 failed = filter(r -> !r.ok, K.ingest!(kb, PAPERS; progress = say))
 isempty(failed) || error("Reading failed: " * join(("$(r.id): $(r.error)" for r in failed), "; "))
 
+# The papers recorded but not read: their arXiv records, abstracts embedded, reference lists fetched.
+K.add_papers!(kb, RECORDED)
+K.refresh_metadata!(kb, RECORDED)
+K.embed_records!(kb, RECORDED; progress = say)
+say(K.references_report(K.fetch_references!(kb, [PAPERS; RECORDED]; progress = say)))
+
 # Figures cut from each reading, as WebP: the service's figure sweep, which this script runs itself.
 K.cut_papers_figures!(kb; progress = say)
 K.webp_figures!(kb; progress = say)

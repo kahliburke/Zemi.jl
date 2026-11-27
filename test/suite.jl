@@ -2169,6 +2169,9 @@ end
             K.execute!(pub, "INSERT INTO embeddings VALUES (?, ?, ?, ?, ?, ?)", (layer.name, u.key, pid, K.text_sha(u.text), id, K.now_iso()))
         end
         K.execute!(pub, "INSERT INTO papers (doc_id, title, added_at, kind) VALUES ('doc-private', 'Mine', ?, 'paper')", (K.now_iso(),))
+        cites_corals(ids; _...) = (; found = K.Answers(i => [(arxiv = "2609.00001", doi = nothing, title = "Corals", authors = ["Bea Bard"], year = 2026)]
+                                                       for i in ids), error = "")
+        @test K.fetch_references!(pub, ["2609.00002"]; s2 = cites_corals).found == 1
 
         store = DirStore(mktempdir())
         r = publish!(pub; store)
@@ -2205,6 +2208,7 @@ end
         @test only(x.text for x in summaries(con, "2609.00001")) == "About corals."
         @test K.site_paper(con, "2609.00001"; related = false).provenance.read_mode == "pdf"
         @test classification(con, "2609.00001")["category"] == "physics.ao-ph"
+        @test [r.cites for r in K.paper_references(con, "2609.00002")] == ["2609.00001"]   # its fetched reference list goes with it
         @test any(startswith("c:2609.00001:"), K.keyword_ranking(con, "corals"))          # the keyword index is rebuilt
         got = K.fetch_vectors(K.collection_name(con.config, layer), ids)
         unit(v) = v ./ sqrt(sum(abs2, v))                  # cosine collections keep vectors at unit length

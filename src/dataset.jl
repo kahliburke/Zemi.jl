@@ -148,8 +148,18 @@ function export_document(kb::KB, doc_id::AbstractString)
             (pid, (isempty(sources) ? [""] : sources)...))),
         "classification" => isempty(classification) ? nothing : only(rows_as_dicts(classification)),
         "figures" => export_figures(kb, doc_id),
+        "references" => export_fetched_references(kb, pid),
         "embeddings" => embeddings, "vectors_sha" => bytes2hex(sha256(vectors)))
     return doc, vectors, lost
+end
+
+# The reference list fetched for a paper (see `fetch_references!`), where one was: where from, when, and
+# its entries, so members who import a paper not read in full have its citations too.
+function export_fetched_references(kb::KB, pid::Integer)
+    f = query(kb, "SELECT source, fetched_at, count FROM references_fetched WHERE paper_id = ?", (pid,))
+    isempty(f) && return nothing
+    entries = rows_as_dicts(query(kb, "SELECT ord, arxiv, doi, title, authors, year FROM fetched_references WHERE paper_id = ? ORDER BY ord", (pid,)))
+    return Dict{String,Any}("source" => only(f).source, "fetched_at" => only(f).fetched_at, "count" => only(f).count, "entries" => entries)
 end
 
 """
@@ -827,6 +837,18 @@ function import_document!(kb::KB, doc::AbstractDict, vectors::AbstractVector{UIn
         c = doc["classification"]
         c === nothing || execute!(kb, "INSERT OR REPLACE INTO classifications VALUES (?, ?, ?, ?, ?)",
             (pid, c["classifier"], c["model"], c["data"], c["created_at"]))
+        # A fetched reference list, kept as it came; data published before lists travelled leaves one here alone.
+        r = get(doc, "references", nothing)
+        if r !== nothing
+            execute!(kb, "DELETE FROM fetched_references WHERE paper_id = ?", (pid,))
+            for x in r["entries"]
+                execute!(kb, "INSERT INTO fetched_references (paper_id, ord, arxiv, doi, title, authors, year) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                         (pid, x["ord"], val(x["arxiv"]), val(x["doi"]), x["title"], x["authors"], val(x["year"])))
+            end
+            execute!(kb, """INSERT INTO references_fetched (paper_id, source, fetched_at, count) VALUES (?, ?, ?, ?)
+                            ON CONFLICT (paper_id) DO UPDATE SET source = excluded.source, fetched_at = excluded.fetched_at,
+                            count = excluded.count""", (pid, r["source"], r["fetched_at"], r["count"]))
+        end
         # Data published before figures travelled carries none, and leaves those here alone.
         if haskey(doc, "figures")
             execute!(kb, "DELETE FROM figures WHERE paper_id = ?", (pid,))
