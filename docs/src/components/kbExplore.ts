@@ -114,6 +114,8 @@ export const SHADE_BY = [['off', 'Off', 'Every document in its full colour'],
 /** The selected document's ring and its nearest, and the drift's path. */
 export const BRAND = '#8b7cf6'
 export const TRAIL = '#ffb454'
+/** The lines from a document to its nearest in meaning: a colour no kind of link has. */
+export const NEAREST = { dark: '#ff6bd0', light: '#cc2f97' }
 /** How far what is not in view fades: names of other clusters, documents away from the selected one. */
 export const DIMMED = 0.4
 

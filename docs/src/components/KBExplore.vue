@@ -21,7 +21,7 @@ import { useData } from 'vitepress'
 import { can, getJSON, post, onLive } from './kbApi'
 import { exploreHref, kbPage } from './kbLinks'
 import { loadMarkdown, escapeText, type Render } from './kbMarkdown'
-import { BRAND, CLUSTER_COLOURS, DIMMED, KIND_COLOURS, LINK_COLOURS, NODE_KINDS, TRAIL, WHOSE, WHOSE_COLOURS, kindName, mix, own,
+import { BRAND, NEAREST, CLUSTER_COLOURS, DIMMED, KIND_COLOURS, LINK_COLOURS, NODE_KINDS, TRAIL, WHOSE, WHOSE_COLOURS, kindName, mix, own,
          provideSettings, useExploreSettings, whose, READING, SCALES, SIZES, ramp, ranks, reading,
          type Detail, type Graph, type LegendRow, type Linked, type Near, type Node, type Pair, type Step } from './kbExplore'
 import { cameraMover, type View } from './exploreCamera'
@@ -800,7 +800,7 @@ function drawNearest2d(ctx: CanvasRenderingContext2D, scale: number) {
   ctx.save()
   ctx.lineCap = 'round'
   for (const { from, to, t } of lines) {
-    ctx.strokeStyle = BRAND + Math.round((0.12 + 0.8 * t) * 255).toString(16).padStart(2, '0')
+    ctx.strokeStyle = NEAREST[isDark.value ? 'dark' : 'light'] + Math.round((0.35 + 0.65 * t) * 255).toString(16).padStart(2, '0')
     ctx.lineWidth = (0.5 + 3 * t) / scale
     ctx.beginPath(); ctx.moveTo(from.x, from.y); ctx.lineTo(to.x, to.y); ctx.stroke()
   }
@@ -1048,9 +1048,9 @@ function showNearest3d() {
   const SpriteText = spriteText
   const group = new three.Group()
   const pos: number[] = [], col: number[] = []
-  const brand = new three.Color(BRAND), bg = new three.Color(isDark.value ? 0x111116 : 0xfafafa)
+  const brand = new three.Color(NEAREST[isDark.value ? 'dark' : 'light']), bg = new three.Color(isDark.value ? 0x111116 : 0xfafafa)
   for (const { from, to, t } of lines) {
-    const c = bg.clone().lerp(brand, 0.15 + 0.85 * t)
+    const c = bg.clone().lerp(brand, 0.4 + 0.6 * t)
     pos.push(from.x, from.y, from.z, to.x, to.y, to.z)
     col.push(c.r, c.g, c.b, c.r, c.g, c.b)
     const label = new SpriteText(`${Math.round(lines.find(l => l.to === to)!.similarity * 100)}%`, 4,
