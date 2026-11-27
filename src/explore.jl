@@ -27,13 +27,16 @@ What each document's links are read from, as it is now, by its row: a record's c
 parse, else its fetched reference list (empty for a paper with neither). A document whose version
 changes has its links read again.
 """
-link_versions(kb::KB) = Dict(Int(r.id) => String(r.v) for r in query(kb, """
-    SELECT p.id, CASE WHEN x.paper_id IS NOT NULL THEN 'r:' || x.content_sha
-                      WHEN s.paper_id IS NOT NULL THEN 'p:' || s.file_sha || ':' || s.parser_version
-                      WHEN f.paper_id IS NOT NULL THEN 'f:' || f.fetched_at
-                      ELSE '' END AS v
-    FROM papers p LEFT JOIN records x ON x.paper_id = p.id LEFT JOIN parses s ON s.paper_id = p.id
-                  LEFT JOIN references_fetched f ON f.paper_id = p.id"""))
+link_versions(kb::KB) = Dict(Int(r.id) => String(r.v) for r in query(kb, "SELECT p.id, $LINK_VERSION AS v FROM $LINK_SOURCES"))
+
+# A document's link version (see `link_versions`) in SQL, over `LINK_SOURCES`: the one expression both
+# reading the links and asking whether they are behind go by.
+const LINK_VERSION = """CASE WHEN x.paper_id IS NOT NULL THEN 'r:' || x.content_sha
+                             WHEN s.paper_id IS NOT NULL THEN 'p:' || s.file_sha || ':' || s.parser_version
+                             WHEN f.paper_id IS NOT NULL THEN 'f:' || f.fetched_at
+                             ELSE '' END"""
+const LINK_SOURCES = """papers p LEFT JOIN records x ON x.paper_id = p.id LEFT JOIN parses s ON s.paper_id = p.id
+                        LEFT JOIN references_fetched f ON f.paper_id = p.id"""
 
 "The document kinds an `@` reference names that are documents here."
 const LINKED_KINDS = ("paper", "record", "code", "resource")
@@ -684,12 +687,8 @@ end
 
 "Whether some document's links have not been read as its text now is."
 links_behind(kb::KB) = !ismissing(scalar(kb, """
-    SELECT 1 FROM papers p LEFT JOIN records x ON x.paper_id = p.id LEFT JOIN parses s ON s.paper_id = p.id
-    LEFT JOIN document_links_read r ON r.paper_id = p.id
-    WHERE r.paper_id IS NULL OR r.version != CASE WHEN x.paper_id IS NOT NULL THEN 'r:' || x.content_sha
-                                                  WHEN s.paper_id IS NOT NULL THEN 'p:' || s.file_sha || ':' || s.parser_version
-                                                  ELSE '' END
-    LIMIT 1"""))
+    SELECT 1 FROM $LINK_SOURCES LEFT JOIN document_links_read r ON r.paper_id = p.id
+    WHERE r.paper_id IS NULL OR r.version != $LINK_VERSION LIMIT 1"""))
 
 # ── The graph a caller sees ───────────────────────────────────────────────────────────────────────
 

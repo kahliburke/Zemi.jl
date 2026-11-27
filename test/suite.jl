@@ -2978,6 +2978,8 @@ end
     @test only(K.paper_references(kb, "doc-upload")).cites == "2401.00002"
     @test sort([c.doc_id for c in K.citing_papers(kb, "2401.00002")]) == ["2401.00001", "doc-upload"]
     @test isempty(K.paper_references(kb, "2401.00009"))
+    # Their links read as their lists say, after which nothing is behind (asked as reading them goes by).
+    @test K.links_behind(kb) && K.read_links!(kb) > 0 && !K.links_behind(kb)
     # Asked again: those with a list, and those with none found lately, are skipped; `force` asks again.
     @test K.fetch_references!(kb, ids; s2, openalex).found == 0 && length(asked) == 1
     @test K.fetch_references!(kb, ["2401.00001"]; s2, openalex, force = true).found == 1 && last(asked) == ["ARXIV:2401.00001"]
