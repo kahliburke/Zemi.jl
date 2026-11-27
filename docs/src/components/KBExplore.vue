@@ -1184,6 +1184,39 @@ onLive(() => {
     camera.stop()
   }
 })
+// For scripted tours and browser tests, read only: where a document is on screen (and whether it is in
+// the part the card and panel leave open), its nearest by meaning, and whether the map has settled.
+function screenOf(id: string) {
+  if (!graph || !box.value || !frame.value) return null
+  const r = box.value.getBoundingClientRect(), f = frame.value.getBoundingClientRect(), open = uncovered()
+  let x: number, y: number
+  if (drawnView === '3d') {
+    const s = sprites.get(id)
+    if (!s) return null
+    const p = s.sprite.position.clone().project(graph.camera())
+    if (p.z > 1) return null
+    x = r.left + (p.x + 1) / 2 * r.width; y = r.top + (1 - p.y) / 2 * r.height
+  } else {
+    const n = (graph.graphData().nodes as GNode[]).find(n => n.id === id && n.x !== undefined)
+    if (!n) return null
+    const s = graph.graph2ScreenCoords(n.x, n.y)
+    x = r.left + s.x; y = r.top + s.y
+  }
+  const inOpen = x - f.left > open.left && x - f.left < open.right && y - f.top > open.top && y - f.top < open.bottom
+  return { x, y, open: inOpen }
+}
+onLive(() => {
+  const w = window as any
+  w.__kbExplore = {
+    screenOf,
+    nearest: (id: string, k = 8) => (nearOf.value.get(id) ?? []).filter(x => visibleNode(x.node)).slice(0, k).map(x => x.node.id),
+    ids: () => (graph?.graphData().nodes ?? []).filter((n: GNode) => n.x !== undefined).map((n: GNode) => n.id),
+    node: (id: string) => { const n = byId.value.get(id); return n && { id: n.id, title: n.title, kind: n.kind, links: n.links, cluster: n.cluster } },
+    settled: () => !!graph && !morphing && !lookFrame && !!data.value,
+    view: () => drawnView,
+  }
+  return () => { delete w.__kbExplore }
+})
 onLive(() => {
   document.documentElement.classList.add('kbx-takeover')
   subset.value = new URLSearchParams(location.search).get('set') ?? ''
