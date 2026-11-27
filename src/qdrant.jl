@@ -88,6 +88,53 @@ function delete_collection(collection::AbstractString)
     end
 end
 
+# ── Snapshots of a collection, for the backups (see backup_vectors.jl) ──────────────────────────────
+# Unlike the calls above, these throw what failed: a backup says why it could not be made.
+
+"How many points collection `collection` holds, or `nothing` when there is no such collection."
+function point_count(collection::AbstractString)
+    r = HTTP.get(url() * "/collections/$collection", _headers(); status_exception = false)
+    r.status == 404 && return nothing
+    r.status == 200 || error("Qdrant answered $(r.status) for the collection $collection")
+    return Int(something(JSON.parse(body_text(r.body))["result"]["points_count"], 0))
+end
+
+"Have Qdrant write a snapshot of `collection`; its name, by which it is downloaded and deleted."
+function create_snapshot(collection::AbstractString)
+    r = HTTP.post(url() * "/collections/$collection/snapshots?wait=true", _headers(); status_exception = false, read_idle_timeout = 3600)
+    r.status == 200 || error("Qdrant answered $(r.status) making a snapshot of $collection: $(first(body_text(r.body), 300))")
+    return String(JSON.parse(body_text(r.body))["result"]["name"])
+end
+
+"Download snapshot `name` of `collection` into file `dest`."
+function download_snapshot(collection::AbstractString, name::AbstractString, dest::AbstractString)
+    open(dest, "w") do io
+        # As Qdrant wrote it: not decompressed (HTTP caps what it decompresses), and as long as it takes.
+        r = HTTP.get(url() * "/collections/$collection/snapshots/$name", _headers(); response_stream = io, decompress = false,
+                     status_exception = false, read_idle_timeout = 600)
+        r.status == 200 || error("Qdrant answered $(r.status) for the snapshot $name of $collection")
+    end
+    return dest
+end
+
+"Delete snapshot `name` of `collection` from Qdrant's own storage."
+function delete_snapshot(collection::AbstractString, name::AbstractString)
+    r = HTTP.delete(url() * "/collections/$collection/snapshots/$name", _headers(); status_exception = false)
+    r.status in (200, 404) || error("Qdrant answered $(r.status) deleting the snapshot $name of $collection")
+    return nothing
+end
+
+"Put collection `collection` back from snapshot file `file`, replacing what it holds (made if it is not there)."
+function upload_snapshot(collection::AbstractString, file::AbstractString)
+    open(file) do io
+        form = HTTP.Form(Dict("snapshot" => HTTP.Multipart(basename(file), io, "application/octet-stream")))
+        r = HTTP.post(url() * "/collections/$collection/snapshots/upload?priority=snapshot&wait=true", _headers(), form;
+                      status_exception = false, read_idle_timeout = 3600)
+        r.status == 200 || error("Qdrant answered $(r.status) putting $collection back: $(first(body_text(r.body), 300))")
+    end
+    return nothing
+end
+
 "Add or replace points (`id`, `vector`, `payload`), retrying a connection that drops under load."
 function upsert_points(collection::AbstractString, points::AbstractVector)
     try

@@ -263,6 +263,8 @@ Base.@kwdef struct BackupConfig
     max_gb::Float64 = 0.0
     include::Vector{String} = String[]
     offsite::OffsiteConfig = OffsiteConfig()
+    vectors_keep::Int = 2
+    vectors_every_hours::Float64 = 24.0
 end
 
 function backup_config(t::AbstractDict; path = expand_home)
@@ -273,6 +275,7 @@ function backup_config(t::AbstractDict; path = expand_home)
         every_hours = num("every_hours"), keep_all_hours = num("keep_all_hours"), keep_half_daily_days = num("keep_half_daily_days"),
         keep_daily_days = num("keep_daily_days"), files = Bool(get(t, "files", d.files)), min_free_gb = num("min_free_gb"),
         max_gb = num("max_gb"), include = String[path(String(p)) for p in get(t, "include", String[])],
+        vectors_keep = Int(get(t, "vectors_keep", d.vectors_keep)), vectors_every_hours = num("vectors_every_hours"),
         offsite = offsite_config(get(t, "offsite", Dict{String,Any}()); path))
 end
 

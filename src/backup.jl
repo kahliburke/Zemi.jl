@@ -332,7 +332,7 @@ last noted (its times UTC), and the copies off this machine (see [`offsite_json`
 """
 backup_json(c::Config) = merge(Dict{String,Any}(string(k) => v isa String && occursin(r"^\d{4}-", v) ? v * "Z" : v for (k, v) in pairs(BACKUP_STATE[])),
                                Dict{String,Any}("enabled" => c.backup.enabled, "dir" => backup_dir(c), "every_hours" => c.backup.every_hours,
-                                                "offsite" => offsite_json(c)))
+                                                "offsite" => offsite_json(c), "vectors" => vectors_json(c)))
 
 """
     follow_backups(kb) -> Task
@@ -345,6 +345,7 @@ function follow_backups(kb::KB)
     return every!("Backing up the knowledge base"; seconds = 60) do
         c = kb.config
         c.backup.enabled && backup_due(c) && backup!(c)
+        c.backup.enabled && vectors_due(c) && vectors!(c)
     end
 end
 

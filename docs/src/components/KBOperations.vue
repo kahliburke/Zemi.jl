@@ -16,8 +16,10 @@ type Agent = { id: string; status: string; model: string; turn: number; doing: s
 // copies off this machine (src/backup_offsite.jl).
 type Offsite = { enabled: boolean; where: string; every_hours: number; keep_days: number; ok_at: string; error: string; error_at: string;
                  latest: string; count: number; sent: number; sending: string }
+type Vectors = { keep: number; every_hours: number; count: number; latest: string; bytes: number; ok_at: string; error: string;
+                 error_at: string; skipped: string }
 type Backups = { enabled: boolean; dir: string; every_hours: number; ok_at: string; seconds: number; error: string; error_at: string;
-                 latest: string; count: number; kept: number; bytes: number; offsite: Offsite }
+                 latest: string; count: number; kept: number; bytes: number; offsite: Offsite; vectors?: Vectors }
 type Snapshot = { name: string; kept: boolean; at: string; schema: number; state_bytes: number }
 type Person = { email: string; name: string; what: string; via: string; last: string; active: boolean; open: boolean; requests: number }
 type Ops = {
@@ -182,6 +184,14 @@ const tokens = (u: Record<string, number>) => {
           kept {{ ops.health.backup.offsite.keep_days }} days</p>
         <p v-else class="kbo-dim">Nothing is copied off this machine: <code>[backup.offsite]</code> in the config names where.</p>
         <p v-if="ops.health.backup.offsite?.sending" class="kbo-dim">{{ ops.health.backup.offsite.sending }}</p>
+        <p v-if="ops.health.backup.vectors?.keep" class="kbo-dim">
+          Vectors: <template v-if="ops.health.backup.vectors.count">{{ ops.health.backup.vectors.count }} snapshot(s) kept here,
+            the latest {{ ops.health.backup.vectors.latest }}, {{ bytes(ops.health.backup.vectors.bytes) }}</template>
+          <template v-else>no snapshot yet</template> · one every {{ ops.health.backup.vectors.every_hours }} h, the latest
+          {{ ops.health.backup.vectors.keep }} kept, not copied off this machine</p>
+        <p v-if="ops.health.backup.vectors?.skipped" class="kb-error">{{ ops.health.backup.vectors.skipped }}</p>
+        <p v-if="ops.health.backup.vectors?.error" class="kb-error">The last snapshot of the vectors failed
+          {{ agoIso(ops.health.backup.vectors.error_at) }}: {{ ops.health.backup.vectors.error }}</p>
         <p v-if="ops.health.backup.offsite?.error" class="kb-error">The last copy off this machine failed
           {{ agoIso(ops.health.backup.offsite.error_at) }}: {{ ops.health.backup.offsite.error }}</p>
         <div class="kbo-actions">

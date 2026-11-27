@@ -7912,6 +7912,68 @@ end
     end
 end
 
+@zset "the vectors' snapshots" begin
+    D = K.Dates
+    qdrant, colls, qport = standin_qdrant()
+    # An embedding service that gives every text the same vector: what re-embedding asks it for.
+    eport = 19000 + rand(0:999)
+    embedded = Ref(0)
+    embedder = K.HTTP.serve!("127.0.0.1", eport) do req
+        input = K.JSON.parse(String(req.body))["input"]
+        embedded[] += length(input)
+        K.HTTP.Response(200, K.JSON.json(Dict("data" => [Dict("index" => i - 1, "embedding" => [0.5, -0.25, 1.0]) for i in eachindex(input)])))
+    end
+    saved = qdrant_state()
+    K.Qdrant.use!("http://127.0.0.1:$qport")
+    try
+        ENV["ZEMI_TEST_EMBED_KEY"] = "k"
+        layer = Layer(; name = "chunk-t", model = "m", unit = :chunk, url = "http://127.0.0.1:$eport/v1", key = "env:ZEMI_TEST_EMBED_KEY")
+        c = temp_config(qdrant_url = "http://127.0.0.1:$qport", layers = [layer])
+        kb = open_kb(c)
+        add_papers!(kb, ["2609.00001"])
+        head(t) = K.Piece(:heading, 1, (0.0, 0.0, 0.0, 0.0), t, 1, 1, "")
+        body(t) = K.Piece(:paragraph, 1, (0.0, 0.0, 0.0, 0.0), t, 1, 0, "")
+        K.store_parse!(kb, "2609.00001", K.ParsedPaper(1, [head("1. Body"), body("Corals feed on plankton at night.")],
+                                                       [K.Section(1, 1, "1", "1. Body", "1. Body", 1, 1)]))
+        n = K.embed_paper!(kb, layer, "2609.00001")
+        coll = K.collection_name(c, layer)
+        @test n > 0 && length(colls[coll]) == n && isempty(K.missing_vectors(kb))
+        # A snapshot of each collection, kept beside the backups with what it holds.
+        @test K.vectors_due(c)
+        dir = K.vectors!(c)
+        snap = only(K.vector_snapshots(c))
+        @test isfile(joinpath(dir, "$coll.snapshot.zst")) && snap.layers["chunk-t"]["points"] == n && snap.bytes > 0
+        @test !K.vectors_due(c) && K.vectors_due(c; at = D.now(D.UTC) + D.Hour(25))
+        @test K.vectors_json(c)["count"] == 1 && K.vectors_json(c)["latest"] == snap.stamp
+        # Qdrant losing them is seen, and the snapshot puts them back.
+        empty!(colls[coll])
+        @test only(K.missing_vectors(kb)) == (; layer = "chunk-t", recorded = n, held = 0)
+        @test only(K.restore_vectors!(c)) == (; layer = "chunk-t", collection = coll, points = n)
+        @test isempty(K.missing_vectors(kb))
+        # Without a snapshot (after losing the machine), they are made again from the database's texts.
+        delete!(colls, coll)
+        @test only(K.missing_vectors(kb)).held == 0
+        before = embedded[]
+        r = K.reembed!(kb)
+        @test r.layers == ["chunk-t"] && r.units == n && embedded[] - before == n && length(colls[coll]) == n && isempty(K.missing_vectors(kb))
+        # A changed snapshot is refused; only the latest vectors_keep are kept.
+        f = joinpath(dir, "$coll.snapshot.zst")
+        write(f, read(f)[1:end-1])
+        @test_throws "SHA-256 differs" K.restore_vectors!(c)
+        K.snapshot_vectors!(c; at = D.now(D.UTC) + D.Day(1))
+        K.snapshot_vectors!(c; at = D.now(D.UTC) + D.Day(2))
+        @test length(K.vector_snapshots(c)) == 2 && !isdir(dir)
+        # One that would leave less than min_free_gb free is skipped, and says so.
+        tight = K.with_config(c; backup = K.BackupConfig(min_free_gb = 1e6))
+        @test K.snapshot_vectors!(tight) === nothing && occursin("GB free", K.VECTORS_STATE[].skipped)
+        close(kb)
+    finally
+        K.VECTORS_STATE[] = (; ok_at = "", seconds = 0.0, error = "", error_at = "", skipped = "")
+        restore_qdrant!(saved)
+        close(qdrant); close(embedder)
+    end
+end
+
 @zset "backups off this machine" begin
     D = K.Dates
     # Sealing: what is sealed opens only with its key, as the object it was sealed as, unchanged.

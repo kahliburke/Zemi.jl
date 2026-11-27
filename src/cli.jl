@@ -43,6 +43,10 @@ const CLI_HELP = """
                                          the role back, otherwise it is invited as one and its first sign-in
                                          makes it an admin. Alone, who can administer it
     zemi backup [--keep NAME]            take a snapshot now ([backup] in the config), kept by NAME until deleted
+    zemi backup --vectors                snapshot the vectors (Qdrant's collections) now, kept beside the backups
+    zemi backups --vectors               the vectors' snapshots, the latest first
+    zemi restore --vectors [SNAPSHOT]    put the vectors back from a snapshot of them (the latest by default)
+    zemi reembed [--all]                 make the vectors Qdrant lacks again from the database's texts (all with --all)
     zemi backup --offsite [--background | --follow]
                                          copy the latest snapshot off this machine now ([backup.offsite]),
                                          showing how far it has got; --background sends it from a process
@@ -221,6 +225,36 @@ function cli(args::AbstractVector{<:AbstractString})
             println(references_report(r))
         elseif cmd == "admin"
             foreach(println, admin_cli(kb(), rest))
+        elseif cmd == "backup" && "--vectors" in rest
+            c = validate(load_config())
+            kb()                                                   # Qdrant, as the knowledge base reaches it
+            dir = vectors!(c)
+            dir === nothing && error(VECTORS_STATE[].skipped)
+            s = first(vector_snapshots(c))
+            println("Snapshotted the vectors into $dir: ", join(("$l $(v["points"])" for (l, v) in sort!(collect(s.layers); by = first)), ", "),
+                    " points, $(round(s.bytes / 1e6; digits = 1)) MB")
+        elseif cmd == "backups" && "--vectors" in rest
+            c = validate(load_config())
+            snaps = vector_snapshots(c)
+            isempty(snaps) && println("No vectors' snapshots in $(vectors_dir(c)).")
+            for s in snaps
+                println(rpad(s.stamp, 20), Dates.format(s.at, "yyyy-mm-dd HH:MM"), " UTC  ", lpad(round(s.bytes / 1e6; digits = 1), 8), " MB  ",
+                        join(("$l $(v["points"])" for (l, v) in sort!(collect(s.layers); by = first)), ", "))
+            end
+        elseif cmd == "restore" && "--vectors" in rest
+            c = validate(load_config())
+            kb()
+            for r in restore_vectors!(c; stamp = option(rest, "--vectors"))
+                println(rpad(r.layer, 28), lpad(r.points, 8), " points into ", r.collection)
+            end
+        elseif cmd == "reembed"
+            db = kb()
+            gone = missing_vectors(db)
+            layers = "--all" in rest ? [l.name for l in db.config.layers] : [m.layer for m in gone]
+            isempty(layers) && (println("Qdrant holds every layer's vectors: nothing to embed again (--all does every layer)."); return 0)
+            r = reembed!(db; layers, progress = meter)
+            done()
+            println("Embedded $(r.units) unit(s) again in $(join(r.layers, ", ")) in $(r.seconds) s.")
         elseif cmd == "backup" && "--offsite-key" in rest
             file = something(option(rest, "--offsite-key"), joinpath(dirname(config_path()), "backup_key"))
             path = new_offsite_key!(expand_home(file))
