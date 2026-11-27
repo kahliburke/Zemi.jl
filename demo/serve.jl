@@ -170,7 +170,8 @@ if shared
     # here, where people sign in on this machine.
     providers = [Dict("name" => "GitHub", "kind" => "github", "client_id" => "demo", "client_secret" => "demo"),
                  Dict("name" => "Google", "issuer" => "https://accounts.google.com", "client_id" => "demo", "client_secret" => "demo")]
-    kb = demo_kb(dir; shared = Dict("port" => port, "base_url" => "http://127.0.0.1:$port", "providers" => providers))
+    kb = demo_kb(dir; shared = Dict("port" => port, "base_url" => "http://127.0.0.1:$port", "providers" => providers,
+                                    "offer_notifications" => false))      # screenshots and tours without the offer
     K.ensure_roles!(kb)
     ids = Dict(map(PEOPLE) do (email, name, role, member)
         if ismissing(K.scalar(kb, "SELECT id FROM users WHERE email = ?", (email,)))

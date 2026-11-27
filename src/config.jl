@@ -339,7 +339,8 @@ people sign in with, and the `github_app` it reads private repositories as. `nig
 time of night (`"HH:MM"`, in `timezone`) the linked codebases whose files changed are ingested (see
 [`nightly_ingest!`](@ref)); empty turns it off. `confine_agents` confines the processes of the
 agents the service's Kaimon starts, and of notebooks' workers, to their own folders (on Linux; see
-confine.jl).
+confine.jl). `offer_notifications` false keeps the site from offering people notifications on its
+own (a demo, say); they can still be turned on from the account page.
 """
 Base.@kwdef struct SharedConfig
     base_url::String = ""
@@ -357,6 +358,7 @@ Base.@kwdef struct SharedConfig
     nightly_ingest::String = "02:00"
     timezone::String = "UTC"
     confine_agents::Bool = true
+    offer_notifications::Bool = true
 end
 
 function shared_config(t::AbstractDict; path = expand_home)
@@ -383,7 +385,8 @@ function shared_config(t::AbstractDict; path = expand_home)
         github_app = GitHubApp(; client_id = String(get(app, "client_id", "")),
                                private_key = (k = String(get(app, "private_key", "")); isempty(k) ? k : path(k))),
         nightly_ingest = strip(String(get(t, "nightly_ingest", d.nightly_ingest))), timezone = String(get(t, "timezone", d.timezone)),
-        confine_agents = get(t, "confine_agents", d.confine_agents) === true)
+        confine_agents = get(t, "confine_agents", d.confine_agents) === true,
+        offer_notifications = get(t, "offer_notifications", d.offer_notifications) === true)
 end
 
 "The time of night of `[shared] nightly_ingest`, or `nothing` when it is off."

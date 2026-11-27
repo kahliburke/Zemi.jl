@@ -4970,6 +4970,7 @@ end
     @test joinpath(homedir(), ".ssh") in denied
     @test isempty(K.confinement_env(K.Config(; shared = K.SharedConfig(; confine_agents = false)), nothing))
     @test K.load_config(cfg).shared.confine_agents                                    # on unless turned off
+    @test K.shared_config(Dict()).offer_notifications && !K.shared_config(Dict("offer_notifications" => false)).offer_notifications
     Sys.islinux() || @test isempty(@test_logs (:warn, r"not confined") K.confinement_env(c, nothing))
 
     # An agent reads what its folder links to, and its file tools stay in its folder.

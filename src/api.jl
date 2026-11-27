@@ -25,6 +25,7 @@ chat_access(kb::KB, caller::Caller, chat::AbstractString) = caller.via == :local
 function me_json(kb::KB, c::Caller)
     Dict("name" => caller_name(c), "id" => person_id(c), "email" => c.email, "via" => string(c.via), "permissions" => sort!(collect(c.permissions)),
          "quotas" => Dict(k => quota_left(kb, c, k) for k in ("tutor", "notebook")),
+         "offer_notifications" => kb.config.shared.offer_notifications,
          # An admin viewing as this person: the admin, to go back to.
          "admin" => c.admin === nothing ? nothing : coalesce(scalar(kb, "SELECT email FROM users WHERE id = ?", (c.admin,)), ""))
 end

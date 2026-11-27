@@ -29,7 +29,7 @@ let decided = false
 watch(me, async m => {
   if (!m || decided) return
   decided = true
-  if (localStorage.getItem(OFFERED) || m.via !== 'session') return
+  if (localStorage.getItem(OFFERED) || m.via !== 'session' || m.offer_notifications === false) return
   if (location.pathname.includes('/service/account')) return            // the page has its own
   const show = needsHomeScreen() ? 'home' :
     pushSupported() && Notification.permission !== 'denied' && !(await subscribed()) ? 'offer' : ''
