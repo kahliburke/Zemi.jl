@@ -1291,11 +1291,15 @@ function clicked(n: GNode, e?: MouseEvent) {
   if (lastClick.id === n.id && now - lastClick.at < 350) { open(n); return }
   lastClick = { id: n.id, at: now }
   const doc = byId.value.get(n.id) ?? n
-  // With ⌥: chosen where it is, its card shown and the view left as it is.
+  // With ⌥: chosen where it is, at the zoom the view has; moved across only if its card, once shown,
+  // would cover it.
   if (e?.altKey) {
     if (selected.value && selected.value.id !== doc.id) trail.push(selected.value)
     stopDrift()
     selected.value = doc
+    nextTick(() => requestAnimationFrame(() => {
+      if (selected.value?.id === doc.id && screenOf(doc.id)?.open === false) go(doc, false, false)
+    }))
     return
   }
   go(doc)
