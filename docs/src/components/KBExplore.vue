@@ -465,7 +465,13 @@ const standing = computed(() => {
   return out
 })
 watch(settingsOpen, open => { if (open) loadProjects() }, { immediate: true })
+// A document's colour as drawn: as `baseShade` has it, set back by ⌥'s dimming (see `dim`) where that is
+// under way and the document is not in the neighbourhood looked at.
 function shade(n: Node) {
+  const c = baseShade(n)
+  return dim.set && dim.t > 0 && !dim.set.has(n.id) ? mix(isDark.value ? '#111116' : '#fafafa', c, 1 - DIM_DEPTH * dim.t) : c
+}
+function baseShade(n: Node) {
   if (ablated(n)) return isDark.value ? '#24242c' : '#e6e6ea'
   const c = colour(n)
   if (hits.value.size) return hits.value.has(n.id) ? c : isDark.value ? '#3a3a44' : '#d8d8de'
@@ -474,8 +480,6 @@ function shade(n: Node) {
     const t = standing.value.get(n.id)
     return t === undefined ? c : mix(isDark.value ? '#111116' : '#fafafa', c, 0.38 + 0.62 * t)
   }
-  // A document looked at with ⌥: all but its neighbourhood faded well back.
-  if (peeked.value) return peeked.value.has(n.id) ? c : mix(isDark.value ? '#111116' : '#fafafa', c, 0.22)
   // A document selected: the rest keep their colours, a little faded; its ring and lines mark it out.
   if (selected.value && selected.value.id !== n.id && !near.value.has(n.id)) return mix(isDark.value ? '#111116' : '#fafafa', c, 0.6)
   return c
@@ -525,7 +529,7 @@ function easeLook() {
     if (drawnView === '3d') for (const { sprite, node } of sprites.values()) dressDisc(sprite, node)
     if (t < 1) { lookFrame = requestAnimationFrame(step); return }
     lookFrame = 0; lookFrom = null
-    if (drawnView === '2d') graph?.autoPauseRedraw(true)
+    if (drawnView === '2d' && !dimFrame) graph?.autoPauseRedraw(true)
     restyle()
   }
   lookFrame = requestAnimationFrame(step)
@@ -596,16 +600,49 @@ function graphData() {
 }
 
 
+// A link's colour as drawn: faint where ⌥'s dimming is under way and it is not the document looked at's.
 function linkColour(l: GLink) {
+  const c = baseLinkColour(l)
+  return dim.set && dim.t > 0 && !touches(l, dim.of) ? fadeAlpha(c, 1 - 0.85 * dim.t) : c
+}
+function baseLinkColour(l: GLink) {
   if (narrowed.value && (ablated(byId.value.get(endId(l.source))) || ablated(byId.value.get(endId(l.target)))))
     return isDark.value ? 'rgba(200,200,255,0.06)' : 'rgba(60,60,140,0.06)'
-  // Looked at with ⌥: its own links bright, every other one faint.
-  const peeking = peek.value && !touches(l, peek.value.id)
-  if (l.kind === 'similar') return peeking ? (isDark.value ? 'rgba(200,200,255,0.07)' : 'rgba(60,60,140,0.07)')
-                                           : isDark.value ? 'rgba(200,200,255,0.45)' : 'rgba(60,60,140,0.4)'
+  if (l.kind === 'similar') return isDark.value ? 'rgba(200,200,255,0.45)' : 'rgba(60,60,140,0.4)'
   const c = LINK_COLOURS[l.kind] ?? '#999'
-  if (peek.value) return peeking ? c + '18' : c + 'ff'
+  if (peek.value && touches(l, peek.value.id)) return c + 'ff'
   return selected.value && !touches(l, selected.value.id) ? c + '40' : c + 'b0'
+}
+// A colour (`#rrggbb`, `#rrggbbaa` or `rgba(…)`) with its opacity scaled by `k`.
+function fadeAlpha(c: string, k: number) {
+  const m = c.match(/^rgba\((.*),\s*([\d.]+)\)$/)
+  if (m) return `rgba(${m[1]},${(+m[2] * k).toFixed(3)})`
+  const a = /^#[0-9a-f]{8}$/i.test(c) ? parseInt(c.slice(7), 16) : /^#[0-9a-f]{6}$/i.test(c) ? 255 : null
+  return a === null ? c : c.slice(0, 7) + Math.round(a * k).toString(16).padStart(2, '0')
+}
+
+// ⌥'s dimming of all but the neighbourhood looked at (`peeked`), eased: in as a document is looked at,
+// held a moment after ⌥ is let go, then out. `t` runs 0 to 1; `set` and `of` stay through the fade out.
+const DIM_DEPTH = 0.78, DIM_IN_MS = 250, DIM_HOLD_MS = 700, DIM_OUT_MS = 500
+const dim = { set: null as Set<string> | null, of: '', t: 0 }
+let dimFrame = 0, dimHold: ReturnType<typeof setTimeout> | undefined
+function dimTo(target: number, ms: number, done?: () => void) {
+  cancelAnimationFrame(dimFrame)
+  const start = performance.now(), from = dim.t
+  if (drawnView === '2d') graph?.autoPauseRedraw(false)
+  const step = (now: number) => {
+    const k = Math.min(1, (now - start) / ms), e = k < 0.5 ? 2 * k * k : 1 - (-2 * k + 2) ** 2 / 2
+    dim.t = from + (target - from) * e
+    if (graph) {
+      graph.linkColor(linkColour)
+      if (drawnView === '3d') for (const { sprite, node } of sprites.values()) sprite.material.color.set(shownColour(node))
+    }
+    if (k < 1) { dimFrame = requestAnimationFrame(step); return }
+    dimFrame = 0
+    if (drawnView === '2d' && !lookFrame) graph?.autoPauseRedraw(true)
+    done?.()
+  }
+  dimFrame = requestAnimationFrame(step)
 }
 // On the map, a peeked document's links twice as wide as the rest.
 const linkWidth2d = (l: GLink) => (l.kind === 'similar' ? 0.8 : 1.2) * (peek.value && touches(l, peek.value.id) ? 2 : 1)
@@ -1574,6 +1611,12 @@ const nearLit = computed(() => {
 // A document looked at with ⌥, with its links and the nearest drawn from it: the rest are dimmed.
 const peeked = computed(() => !peek.value ? null :
   new Set([peek.value.id, ...nearLit.value.map(x => x.node.id), ...(linksOf.value.get(peek.value.id) ?? []).map(x => x.node.id)]))
+// Dimmed as it comes, and back a moment after (see `dim`).
+watch(() => peeked.value, set => {
+  clearTimeout(dimHold)
+  if (set) { dim.set = set; dim.of = peek.value!.id; dimTo(1, DIM_IN_MS) }
+  else if (dim.set) dimHold = setTimeout(() => dimTo(0, DIM_OUT_MS, () => { dim.set = null; restyle() }), DIM_HOLD_MS)
+})
 const linkedSelected = computed(() => linksOf.value.get(selected.value?.id ?? '') ?? [])
 </script>
 
