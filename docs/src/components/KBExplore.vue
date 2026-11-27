@@ -1347,10 +1347,11 @@ function go(n: Node, remember = true, zoomIn = true) {
   const [x, y, z] = spot(g)
   if (drawnView === '2d') camera.to([x, y, Math.log(zoomIn ? Math.max(graph.zoom(), 3) : graph.zoom())], moveMs(900))
   else {
-    // From the side the view is turned to now, at the distance it is (not farther than a document's
-    // neighbourhood needs): the view slides across and turns about the document, without swinging round.
+    // From the side the view is turned to now, at the distance it is (going in, not farther than a
+    // document's neighbourhood needs): the view slides across and turns about the document, without
+    // swinging round.
     const v = readView()!, back = [v[0] - v[3], v[1] - v[4], v[2] - v[5]]
-    const away = Math.hypot(...back) || 1, d = Math.min(Math.max(away, 60), 140)
+    const away = Math.hypot(...back) || 1, d = zoomIn ? Math.min(Math.max(away, 60), 140) : away
     camera.to([x + back[0] / away * d, y + back[1] / away * d, z + back[2] / away * d, x, y, z], moveMs(1400))
   }
 }
@@ -1462,7 +1463,7 @@ function drift() {
   drifting.value = true
   seen.clear(); seen.add(start.id)
   driftTrail.value = [{ node: start }]
-  go(start)
+  go(start, true, false)
   driftTimer = setInterval(driftStep, driftEvery.value * 1000)
 }
 async function driftStep() {
@@ -1475,7 +1476,7 @@ async function driftStep() {
   if (!nextOne) { stopDrift(); return }
   seen.add(nextOne.node.id)
   driftTrail.value.push({ node: nextOne.node, similarity: nextOne.similarity })
-  go(nextOne.node)
+  go(nextOne.node, true, false)              // at the zoom it is: zoomed out, the trail is seen growing
 }
 // How long a drift stays at each document, in seconds (a setting); changed while drifting, from the next step.
 watch(driftEvery, v => {
