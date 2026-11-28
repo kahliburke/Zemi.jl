@@ -3167,3 +3167,53 @@ end
         close(kb)
     end
 end
+
+@zset "a notebook hub the knowledge base hosts" begin
+    sh = shared_config(sign_up = :open, default_role = "Reader")
+    kb = open_kb(temp_config(shared = sh, layers = Layer[]))
+    K.ensure_roles!(kb)
+    account(email) = (uid = K.sign_in!(kb, sh, "Campus", email; email, verified = true); K.set_roles!(kb, uid, ["Learner"]); uid)
+    ada, bea, cy = account("ada@x.org"), account("bea@x.org"), account("cy@x.org")
+    K.create_project!(kb, "Reefs"; key = "RF", owner = ada, by = K.person("Ada"))
+    K.set_member!(kb, "RF", bea, "contributor")
+    host = "slate.kb.example.org"
+    withenv("ZEMI_HOSTED_SLATE" => "$host RF") do
+        session(uid) = K.start_session!(kb, uid, sh)
+        req(method, target; host = "kb.example.org", cookie = "", headers = Pair{String,String}[], body = "") =
+            K.HTTP.Request(method, target, ["Host" => host, (isempty(cookie) ? [] : ["Cookie" => cookie])..., headers...], body)
+        go(r) = K.respond_service(kb, r; shared = true)
+        loc(r) = K.HTTP.header(r, "Location", "")
+        # Entering, on the knowledge base's host: signed out, to sign in; not a contributor, refused; a member, a code.
+        @test startswith(loc(go(req("GET", "/hosted/enter?to=/n/x"))), "/auth/sign-in")
+        @test go(req("GET", "/hosted/enter?to=/n/x"; cookie = "kb_session=$(session(cy))")).status == 403
+        r = go(req("GET", "/hosted/enter?to=" * K.HTTP.escapeuri("https://$host/n/x"); cookie = "kb_session=$(session(bea))"))
+        @test r.status == 302 && startswith(loc(r), "https://$host/.zemi/enter?code=")
+        enter = loc(r)[length("https://$host")+1:end]
+        # Redeemed on the hub's host for its own cookie, once.
+        r = go(req("GET", enter; host))
+        @test r.status == 302 && loc(r) == "/n/x"
+        hosted = first(split(K.HTTP.header(r, "Set-Cookie"), ';'))
+        @test startswith(hosted, "zemi_hosted=") && occursin("Secure", K.HTTP.header(r, "Set-Cookie"))
+        @test go(req("GET", enter; host)).status == 400
+        # Caddy's check: who is asking, or sent to enter (a page) or refused (anything else).
+        ok = go(req("GET", "/.zemi/check"; host, cookie = hosted))
+        @test ok.status == 200 && K.HTTP.header(ok, "X-Zemi-User") == string(bea) && K.HTTP.header(ok, "X-Zemi-Project") == "RF"
+        page = go(req("GET", "/.zemi/check"; host, headers = ["Accept" => "text/html", "X-Forwarded-Uri" => "/n/x"]))
+        @test page.status == 302 && occursin("/hosted/enter?to=", loc(page))
+        @test go(req("GET", "/.zemi/check"; host)).status == 401
+        # The knowledge base's own session does not open the hub, nor the hub's cookie the knowledge base.
+        @test go(req("GET", "/.zemi/check"; host, cookie = "kb_session=$(session(bea))")).status == 401
+        @test K.shared_caller(kb, req("GET", "/api/projects"; cookie = hosted)).via == :anonymous
+        # A room ticket as the person, from the hub's own pages only.
+        t = go(req("POST", "/.zemi/ticket"; host, cookie = hosted, headers = ["Origin" => "https://$host"], body = """{"document":"doc-1"}"""))
+        j = K.JSON.parse(String(t.body))
+        @test t.status == 200 && j["room"] == "RF/doc-1" && j["project"] == "RF" && length(j["ticket"]) == 48
+        @test go(req("POST", "/.zemi/ticket"; host, cookie = hosted, headers = ["Origin" => "https://evil.example"], body = "{}")).status == 403
+        # Taken off the project, the cookie no longer passes the check.
+        K.set_member!(kb, "RF", bea, "")
+        @test go(req("GET", "/.zemi/check"; host, cookie = hosted)).status == 401
+        # On another host, `/.zemi/` is not the hub's.
+        @test go(req("GET", "/.zemi/check"; cookie = hosted)).status != 200
+    end
+    close(kb)
+end
