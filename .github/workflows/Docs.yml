@@ -30,7 +30,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release download demo-dataset-v1 --pattern demo-dataset.tar.zst
+          gh release download demo-dataset-v2 --pattern demo-dataset.tar.zst
           echo "$(cat demo/dataset.sha256)  demo-dataset.tar.zst" | sha256sum --check
           mkdir -p ~/.local/share/zemi/demo/dataset
           tar --zstd -xf demo-dataset.tar.zst -C ~/.local/share/zemi/demo/dataset
