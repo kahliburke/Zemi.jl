@@ -54,7 +54,8 @@ try {
   assert.equal(await page.evaluate(() => window.notificationRequests), 0)
   const cdp = await context.newCDPSession(page)
   assert.deepEqual((await cdp.send('Page.getInstallabilityErrors')).installabilityErrors, [])
-  const [paper] = await (await context.request.get(url + 'papers.json')).json()
+  // A paper read in full, whose page has its summary (a paper known by its abstract alone has none).
+  const paper = (await (await context.request.get(url + 'papers.json')).json()).find(p => p.processed)
   const article = url + 'kb/papers/' + paper.slug + '.html'
   await page.goto(article)
   await page.locator('#paper-title').waitFor()
