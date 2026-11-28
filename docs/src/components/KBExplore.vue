@@ -552,6 +552,7 @@ const packing = computed(() => {
 // documents keeps growing and the discs do not: a tight group comes apart (as `DISC_MOST` does in the space).
 const FLAT_MOST = 12
 let flatRel = 4
+let flatK = 1                                                         // the map's zoom
 // A plain disc no wider than leaves the typical document apart from its nearest (see `measureRoom`): the
 // same for every document, so that only Size by tells them apart.
 const ROOM_FILL = 0.45
@@ -560,6 +561,7 @@ const roomy = (r: number) => Math.min(r, ROOM_FILL * crowd)
 const flatRadius = (n: Node) => roomy(Math.sqrt(PLAIN) * packing.value * flatRel) * shownGrow(n)
 const flatVal = (n: Node) => (flatRadius(n) / flatRel) ** 2
 function fitFlatDiscs(k: number) {
+  flatK = k
   const typical = Math.sqrt(1.4) * packing.value * 4                  // a document's radius at nodeRelSize 4
   const rel = 4 * Math.min(1, FLAT_MOST / 2 / (typical * k))
   if (Math.abs(rel - flatRel) < 1e-3 || !graph) return
@@ -646,6 +648,9 @@ function dimTo(target: number, ms: number, done?: () => void) {
 }
 // On the map, a peeked document's links twice as wide as the rest.
 const linkWidth2d = (l: GLink) => (l.kind === 'similar' ? 0.8 : 1.2) * (peek.value && touches(l, peek.value.id) ? 2 : 1)
+// An arrowhead `ARROW_PX` long on screen at any zoom (its length is in the map's units, so divided by the zoom).
+const ARROW_PX = 9
+const arrowLength = (l: GLink) => (l.kind === 'cites' || l.kind === 'refers' ? ARROW_PX / flatK : 0)
 const endId = (e: any) => (typeof e === 'object' ? e.id : e) as string
 const touches = (l: any, id: string) => endId(l.source) === id || endId(l.target) === id
 
@@ -677,7 +682,7 @@ async function draw() {
       .linkColor(linkColour)
       .linkWidth(linkWidth2d)
       .linkLineDash((l: GLink) => (l.kind === 'similar' ? [2, 3] : null))
-      .linkDirectionalArrowLength((l: GLink) => (l.kind === 'cites' || l.kind === 'refers' ? 3 : 0))
+      .linkDirectionalArrowLength(arrowLength)
       .linkDirectionalArrowRelPos(1)
       .enablePointerInteraction(true)                                            // hover and the cursor; clicks are the page's (see `released`)
       .enableNodeDrag(false)                                                     // placed by meaning, not by hand
