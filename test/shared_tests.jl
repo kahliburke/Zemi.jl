@@ -3287,6 +3287,26 @@ end
         @test t.status == 200 && j["room"] == "RF/doc-1" && j["project"] == "RF" && length(j["ticket"]) == 48
         @test endswith(j["ws"], "/api/collab?ticket=" * j["ticket"])
         @test go(req("POST", "/.zemi/ticket"; host, cookie = hosted, headers = ["Origin" => "https://evil.example"], body = "{}")).status == 403
+        # The hub itself, with the secret the two share: a ticket to a room as the project's server, its key
+        # vouched for there from then on; nothing without the secret, and no other project's rooms.
+        withenv("ZEMI_HOSTED_SLATE_SECRET" => "s3cret") do
+            hk = "H"^40
+            ask(secret) = go(req("POST", "/.zemi/hub-ticket"; host, headers = ["X-Zemi-Hub-Secret" => secret],
+                                 body = """{"document":"doc-1","hub_key":"$hk"}"""))
+            @test ask("nope").status == 403
+            @test isempty(K.HOSTED_HUB_KEY[])
+            r = ask("s3cret")
+            j = K.JSON.parse(String(r.body))
+            @test r.status == 200 && j["room"] == "RF/doc-1" && j["name"] == "RF server"
+            @test any(k -> k["key"] == hk && k["label"] == "server", j["hub_keys"])
+            @test K.collab_admit(kb, j["ticket"]) !== nothing
+            keys = K.JSON.parse(String(go(req("GET", "/.zemi/hub-keys"; host, headers = ["X-Zemi-Hub-Secret" => "s3cret"])).body))["keys"]
+            @test any(k -> k["key"] == hk && k["name"] == "RF server", keys)
+            @test any(k -> k.key == hk, K.room_hub_keys(kb, "RF"))
+            @test go(req("GET", "/.zemi/hub-keys"; host)).status == 403
+            @test_throws ErrorException K.collab_ticket!(kb, K.hosted_server("RF"), "OTHER", "doc-1")
+            K.HOSTED_HUB_KEY[] = ""
+        end
         # Taken off the project, the cookie no longer passes the check, the session is gone, and the hub
         # is told, with the secret the two share, to close the person's sockets.
         told = Channel{Any}(4)

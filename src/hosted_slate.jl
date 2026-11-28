@@ -15,6 +15,23 @@ const HOSTED_CODES = Dict{String,NamedTuple}()      # one-time code → (; user_
 const HOSTED_SESSIONS = Dict{String,NamedTuple}()   # secret hash → (; user_id, expires)
 const HOSTED_LOCK = ReentrantLock()
 const HOSTED_SESSION_HOURS = 12
+"The hosted hub's CURVE public key, as it gave it with its last ticket: vouched for in its project's rooms."
+const HOSTED_HUB_KEY = Ref("")
+
+"""
+    hosted_server(project) -> Caller
+
+Who the hosted hub is in `project`'s rooms: the project's server, which runs code for its
+contributors. Admitted while the hub is configured for that project (see [`collab_reaches`](@ref)).
+"""
+hosted_server(project::AbstractString) = Caller(nothing, "$(uppercase(project)) server", "", Set{String}(), :hosted_hub, nothing)
+
+"Whether `req` carries the secret the knowledge base and its hosted hub share, `ZEMI_HOSTED_SLATE_SECRET`."
+function hosted_hub_secret(req::HTTP.Request)
+    secret = get(ENV, "ZEMI_HOSTED_SLATE_SECRET", "")
+    given = HTTP.header(req, "X-Zemi-Hub-Secret", "")
+    return !isempty(secret) && secret_hash(given) == secret_hash(secret)
+end
 
 "The hosted hub's host and project, or `nothing` when there is none."
 function hosted_slate()
@@ -111,7 +128,9 @@ end
 
 `/.zemi/*` on the hub's host: `enter` redeems a code for the hub's cookie; `check` is Caddy's question
 before each request to the hub (200 with who is asking, or sent to sign in); `ticket` is a room ticket
-for the person, so they join a notebook's room as themselves.
+for the person, so they join a notebook's room as themselves. With the secret the two share, the hub
+itself is given `hub-ticket`, a ticket to a notebook's room as the project's server (its CURVE key,
+sent with it, vouched for there from then on), and `hub-keys`, the keys vouched for in its rooms.
 """
 function hosted_response(kb::KB, req::HTTP.Request, parts, params)
     h = hosted_slate()
@@ -124,6 +143,18 @@ function hosted_response(kb::KB, req::HTTP.Request, parts, params)
         to = get(params, "to", "/")
         (startswith(to, "/") && !startswith(to, "//")) || (to = "/")
         return redirect(to, ["Set-Cookie" => "$HOSTED_COOKIE=$secret; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=$(3600HOSTED_SESSION_HOURS)"])
+    end
+    if parts == [".zemi", "hub-ticket"] && req.method == "POST"
+        hosted_hub_secret(req) || return json_response(Dict("error" => "Not the hosted hub"); status = 403)
+        body = try JSON.parse(String(req.body)) catch; Dict() end
+        key = string(get(body, "hub_key", ""))
+        length(key) == 40 || return json_response(Dict("error" => "A hub key is 40 characters of Z85"); status = 400)
+        HOSTED_HUB_KEY[] = key
+        t = collab_ticket!(kb, hosted_server(h.project), h.project, string(get(body, "document", "")))
+        return json_response(Dict(pairs(t)..., "kb" => base, "project" => h.project, "hub_keys" => room_hub_keys(kb, h.project)))
+    elseif parts == [".zemi", "hub-keys"] && req.method == "GET"
+        hosted_hub_secret(req) || return json_response(Dict("error" => "Not the hosted hub"); status = 403)
+        return json_response(Dict("keys" => room_hub_keys(kb, h.project)))
     end
     caller = hosted_caller(kb, req)
     if parts == [".zemi", "check"]

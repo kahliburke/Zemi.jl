@@ -51,7 +51,8 @@ contributor: `(; ticket, room, path, expires, name, rooms)`, `path` the WebSocke
 someone in them (see [`collab_rooms`](@ref)), so a copy whose document id differs is noticed.
 """
 function collab_ticket!(kb::KB, caller::Caller, project::AbstractString, document::AbstractString)
-    key = need_project!(kb, caller, project, CONTRIBUTE)
+    key = caller.via == :hosted_hub ? (collab_reaches(kb, caller, project) ? uppercase(strip(project)) : error("Not this project's server")) :
+          need_project!(kb, caller, project, CONTRIBUTE)
     doc = strip(document)
     occursin(COLLAB_DOCUMENT, doc) || error("A document's id is letters, digits and . _ : -, up to 128")
     room = collab_room(key, doc)
@@ -211,8 +212,13 @@ end
 # call `access_changed!`; a check every minute catches anything else.
 
 "Whether `caller`, as they are now, may write in `project`'s rooms."
-collab_reaches(kb::KB, caller::Caller, project::AbstractString) =
-    project_access(kb, current_caller(kb, caller), project) >= CONTRIBUTE
+function collab_reaches(kb::KB, caller::Caller, project::AbstractString)
+    if caller.via == :hosted_hub                # the hosted hub, while it is configured for the project
+        h = hosted_slate()
+        return h !== nothing && h.project == uppercase(strip(project))
+    end
+    return project_access(kb, current_caller(kb, caller), project) >= CONTRIBUTE
+end
 
 "The close code of a room socket whose person no longer reaches its project; its reason says so."
 const COLLAB_ACCESS_ENDED = 4403
@@ -338,7 +344,7 @@ end
     room_hub_keys(kb, project) -> Vector{NamedTuple}
 
 The hub keys that count in `project`'s rooms: those not revoked, of people who may contribute to the
-project now. `(; key, name, label, user_id)` each.
+project now, and the hosted hub's when it is the project's (`user_id` 0). `(; key, name, label, user_id)` each.
 """
 function room_hub_keys(kb::KB, project::AbstractString)
     out = NamedTuple[]
@@ -349,6 +355,10 @@ function room_hub_keys(kb::KB, project::AbstractString)
         push!(out, (; key = String(r.key), name = isempty(r.name) ? String(r.email) : String(r.name),
                       label = String(r.label), user_id = Int(r.user_id)))
     end
+    # The hosted hub, when it is the project's: the project's server.
+    h, key = hosted_slate(), HOSTED_HUB_KEY[]
+    h !== nothing && h.project == uppercase(strip(project)) && !isempty(key) &&
+        push!(out, (; key, name = hosted_server(h.project).name, label = "server", user_id = 0))
     return out
 end
 
