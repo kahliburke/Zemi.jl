@@ -97,8 +97,8 @@ in notes and records, a finding's evidence, a task's links. It needs a running s
 
 ```@raw html
 <figure class="shot tour">
-  <video controls muted playsinline preload="none" poster="video/explore-tour.jpg">
-    <source src="video/explore-tour.mp4" type="video/mp4">
+  <video controls muted playsinline preload="none" :poster="'video/explore-tour.jpg'">
+    <source :src="'video/explore-tour.mp4'" type="video/mp4">
   </video>
 </figure>
 ```
