@@ -91,7 +91,7 @@ function hosted_response(kb::KB, req::HTTP.Request, parts, params)
         HTTP.header(req, "Origin", "") == "https://$(h.host)" || return json_response(Dict("error" => "Only from the hub's pages"); status = 403)
         body = try JSON.parse(String(req.body)) catch; Dict() end
         t = collab_ticket!(kb, caller, h.project, string(get(body, "document", "")))
-        return json_response(Dict(pairs(t)..., "ws" => replace(base, r"^http" => "ws") * t.path, "kb" => base, "project" => h.project))
+        return json_response(Dict(pairs(t)..., "ws" => replace(base, r"^http" => "ws") * t.path * "?ticket=" * t.ticket, "kb" => base, "project" => h.project))
     end
     return HTTP.Response(404)
 end

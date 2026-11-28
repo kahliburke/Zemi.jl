@@ -3208,6 +3208,7 @@ end
         t = go(req("POST", "/.zemi/ticket"; host, cookie = hosted, headers = ["Origin" => "https://$host"], body = """{"document":"doc-1"}"""))
         j = K.JSON.parse(String(t.body))
         @test t.status == 200 && j["room"] == "RF/doc-1" && j["project"] == "RF" && length(j["ticket"]) == 48
+        @test endswith(j["ws"], "/api/collab?ticket=" * j["ticket"])
         @test go(req("POST", "/.zemi/ticket"; host, cookie = hosted, headers = ["Origin" => "https://evil.example"], body = "{}")).status == 403
         # Taken off the project, the cookie no longer passes the check.
         K.set_member!(kb, "RF", bea, "")
