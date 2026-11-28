@@ -650,7 +650,8 @@ function dimTo(target: number, ms: number, done?: () => void) {
 const linkWidth2d = (l: GLink) => (l.kind === 'similar' ? 0.8 : 1.2) * (peek.value && touches(l, peek.value.id) ? 2 : 1)
 // An arrowhead `ARROW_PX` long on screen at any zoom (its length is in the map's units, so divided by the zoom).
 const ARROW_PX = 9
-const arrowLength = (l: GLink) => (l.kind === 'cites' || l.kind === 'refers' ? ARROW_PX / flatK : 0)
+const directed = (l: GLink) => l.kind === 'cites' || l.kind === 'refers'
+const arrowLength = (l: GLink) => (directed(l) ? ARROW_PX / flatK : 0)
 const endId = (e: any) => (typeof e === 'object' ? e.id : e) as string
 const touches = (l: any, id: string) => endId(l.source) === id || endId(l.target) === id
 
@@ -746,14 +747,17 @@ async function draw() {
         return sprite
       })
       .linkColor(linkColour).linkOpacity(0.55)
-      // Plain lines, a pixel wide however near: tubes and arrowheads have a size in the space and swell up
-      // close. Which way a link goes is in the card.
+      // Plain lines, a pixel wide however near: tubes have a size in the space and swell up close. The
+      // arrowheads are a unit long, fitted to the screen each frame (see `fitArrows3d`).
       .linkWidth(0)
+      .linkDirectionalArrowLength((l: GLink) => (directed(l) ? 1 : 0))
+      .linkDirectionalArrowResolution(6)
       .onNodeHover(hovered)                                                      // clicks are the page's (see `released`)
       .enableNodeDrag(false)
       .cooldownTicks(1)
     graph.d3Force('charge')?.strength(-10)
     graph.d3Force('link')?.strength((l: GLink) => (l.kind === 'similar' ? (l.similarity ?? 0) * 0.3 : 0.1))
+    graph.scene().onBeforeRender = (renderer: any, _scene: any, camera: any) => fitArrows3d(renderer, camera)
     const fog = (await import('three')).FogExp2
     // A little depth: a tenth faded across the space as first framed, a quarter beyond it.
     graph.scene().fog = new fog(isDark.value ? 0x111116 : 0xfafafa, 0.00035)
@@ -847,6 +851,29 @@ function fitDisc(sprite: any, n: GNode, renderer: any, camera: any) {
   const most = DISC_MOST * sprite.userData.g * pixelSize(camera.position.distanceTo(sprite.position), renderer, camera)
   const k = Math.min(sprite.userData.d, most)
   if (sprite.scale.x !== k) { sprite.scale.set(k, k, 1); sprite.updateMatrixWorld() }
+}
+// In the space, each arrowhead `ARROW_PX_3D` long on screen with its tip at the rim of the disc it points to,
+// whatever the distance: placed before each frame, over where the library puts it.
+const ARROW_PX_3D = 11
+let arrowDir: any = null, arrowTip: any = null
+function fitArrows3d(renderer: any, camera: any) {
+  if (!graph || !three) return
+  arrowDir ??= new three.Vector3(); arrowTip ??= new three.Vector3()
+  for (const l of graph.graphData().links as any[]) {
+    const cone = l.__arrowObj, a = l.source, b = l.target
+    const disc = cone && sprites.get(b?.id)?.sprite
+    if (!disc) continue
+    arrowDir.set(b.x - a.x, b.y - a.y, b.z - a.z)
+    const len = arrowDir.length()
+    if (!len) continue
+    arrowDir.divideScalar(len)
+    arrowTip.copy(disc.position).addScaledVector(arrowDir, -disc.scale.x / 2)
+    const k = ARROW_PX_3D * pixelSize(camera.position.distanceTo(arrowTip), renderer, camera)
+    cone.position.copy(arrowTip).addScaledVector(arrowDir, -k)
+    cone.scale.setScalar(k)
+    cone.lookAt(arrowTip.addScaledVector(arrowDir, len))
+    cone.updateMatrixWorld()                                 // the renderer has updated the scene's already
+  }
 }
 // How much of a disc in front of the selected one is left: enough to see it is there.
 const FADED = 0.45
