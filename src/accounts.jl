@@ -256,12 +256,14 @@ function save_role!(kb::KB, name::AbstractString; description::AbstractString = 
                             quotas = excluded.quotas""",
                  (strip(name), description, JSON.json(unique(permissions)), JSON.json(quotas)))
     end
+    access_changed!(kb)
 end
 
 "Remove a role; people keep their other roles."
 function delete_role!(kb::KB, name::AbstractString; by = nothing)
     name == "Admin" && error("The Admin role cannot be removed")
     keeping_an_admin(() -> execute!(kb, "DELETE FROM roles WHERE name = ?", (name,)), kb; by)
+    access_changed!(kb)
 end
 
 "The roles person `uid` has."
@@ -285,6 +287,7 @@ function set_roles!(kb::KB, uid::Integer, roles; by = nothing)
         execute!(kb, "DELETE FROM user_roles WHERE user_id = ?", (uid,))
         foreach(r -> execute!(kb, "INSERT INTO user_roles (user_id, role) VALUES (?, ?)", (uid, r)), unique(roles))
     end
+    access_changed!(kb)
 end
 
 "The accounts, with their roles and sign-ins."
@@ -314,6 +317,7 @@ function set_disabled!(kb::KB, uid::Integer, disabled::Bool)
         execute!(kb, "UPDATE users SET disabled = ? WHERE id = ?", (Int(disabled), uid))
         disabled && execute!(kb, "DELETE FROM sessions WHERE user_id = ?", (uid,))
     end
+    disabled && access_changed!(kb)
 end
 
 """
@@ -472,6 +476,24 @@ function account_caller(kb::KB, uid::Integer, via::Symbol; token_id = nothing, o
 end
 
 """
+    current_caller(kb, caller) -> Caller
+
+`caller` as they are now, for a connection held open past the request that admitted it: their
+account read again (`ANONYMOUS` once it is disabled or gone), their roles' permissions now, within
+what `caller` was allowed, and a token's checked again (`ANONYMOUS` once revoked or expired).
+"""
+function current_caller(kb::KB, c::Caller)
+    c.user_id === nothing && return c
+    if c.token_id !== nothing
+        t = query(kb, "SELECT revoked_at, expires_at FROM api_tokens WHERE id = ?", (c.token_id,))
+        (isempty(t) || !ismissing(only(t).revoked_at) ||
+         (!ismissing(only(t).expires_at) && only(t).expires_at <= now_iso())) && return ANONYMOUS
+    end
+    ismissing(scalar(kb, "SELECT id FROM users WHERE id = ?", (c.user_id,))) && return ANONYMOUS
+    return account_caller(kb, c.user_id, c.via; c.token_id, only = c.permissions, c.projects, c.admin)
+end
+
+"""
     session_caller(kb, secret) -> Caller
 
 Who a session cookie's secret belongs to, or `ANONYMOUS` for one unknown, expired or of a disabled
@@ -618,6 +640,7 @@ function revoke_token!(kb::KB, id::Integer; uid = nothing)
     isempty(rows) && not_found("No token $id")
     uid === nothing || isequal(first(rows).user_id, uid) || error("That token is not yours")
     execute!(kb, "UPDATE api_tokens SET revoked_at = coalesce(revoked_at, ?) WHERE id = ?", (now_iso(), id))
+    access_changed!(kb)
 end
 
 """

@@ -121,6 +121,7 @@ function set_member!(kb::KB, key::AbstractString, who, role::AbstractString; by:
             error("$(uppercase(strip(key))) needs a maintainer: make another one first")
     end
     tasks_changed!()
+    access_changed!(kb)
     return nothing
 end
 

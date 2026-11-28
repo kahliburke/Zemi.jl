@@ -3168,6 +3168,83 @@ end
     end
 end
 
+# A room's socket is checked when it opens and stays open, so losing access to the project ends it:
+# taken off the project, a role that no longer reaches it, the account disabled, the token revoked.
+# The others in the room stay.
+@zset "losing access to a project ends a person's sockets in its rooms" begin
+    sh = shared_config(sign_up = :open, default_role = "Reader")
+    kb = open_kb(temp_config(shared = sh, layers = Layer[]))
+    K.ensure_roles!(kb)
+    account(email) = (uid = K.sign_in!(kb, sh, "Campus", email; email, verified = true); K.set_roles!(kb, uid, ["Learner"]); uid)
+    as(uid) = K.session_caller(kb, K.start_session!(kb, uid, sh))
+    ada, bea, cy, dee, eve = account("ada@x.org"), account("bea@x.org"), account("cy@x.org"), account("dee@x.org"), account("eve@x.org")
+    K.create_project!(kb, "Reefs"; key = "RF", owner = ada, by = K.person("Ada"))
+    foreach(uid -> K.set_member!(kb, "RF", uid, "contributor"), (bea, cy, dee, eve))
+    eve_token = K.create_token!(kb, eve; name = "Eve's hub", permissions = ["tasks.view", "tasks.edit"])
+    ticket(caller) = K.collab_ticket!(kb, caller, "rf", "doc-1").ticket
+    server = K.HTTP.listen!(K.service_handler(kb, req -> K.HTTP.Response(200, "plain")), "127.0.0.1", 0)
+    url(tk) = "ws://127.0.0.1:$(K.HTTP.port(server))/api/collab?ticket=$tk"
+    # A browser in the room, announcing itself as page `id`: its socket, how the socket ended
+    # (`(code, reason)`), and what it received.
+    function peer(tk, id)
+        ready, ended, inbox = Channel{Any}(1), Channel{Any}(1), Channel{Any}(100)
+        @async try
+            K.HTTP.WebSockets.open(url(tk)) do ws
+                put!(ready, ws)
+                for m in ws; put!(inbox, K.JSON.parse(String(m))); end
+                # The loop can end quietly when the socket closes before it reads the close frame;
+                # the frame is kept on the socket.
+                cb = ws.closebody
+                put!(ended, cb === nothing ? (1000, "") : (cb.code, cb.reason))
+            end
+        catch e
+            isready(ready) || put!(ready, e)
+            put!(ended, e isa K.HTTP.WebSockets.WebSocketError ? (e.message.code, e.message.reason) : e)
+        end
+        ws = take!(ready)
+        K.HTTP.WebSockets.send(ws, K.JSON.json(Dict("type" => "subscribe", "topics" => ["RF/doc-1"])))
+        K.HTTP.WebSockets.send(ws, K.JSON.json(Dict("type" => "publish", "topic" => "RF/doc-1", "data" => Dict("type" => "announce", "from" => id))))
+        return ws, ended, inbox
+    end
+    # What the knowledge base itself sent a page (not the others' `publish`).
+    told(inbox) = [m for m in (isready(inbox) ? [take!(inbox) for _ in 1:Base.n_avail(inbox)] : []) if m["type"] != "publish"]
+    ended_by(ch) = timedwait(() -> isready(ch), 5.0) == :ok ? take!(ch) : :still_open
+    open_(ch) = !isready(ch)
+    try
+        a, a_end, a_in = peer(ticket(as(ada)), "page-a")
+        b, b_end, _ = peer(ticket(as(bea)), "page-b")
+        c, c_end, _ = peer(ticket(as(cy)), "page-c")
+        d, d_end, _ = peer(ticket(as(dee)), "page-d")
+        e, e_end, _ = peer(ticket(K.token_caller(kb, eve_token.token)), "page-e")
+        @test timedwait(() -> length(only(K.collab_rooms("RF")).people) == 5, 5.0) == :ok
+        @test timedwait(() -> Base.n_avail(a_in) >= 4, 5.0) == :ok    # the others' announcements
+        told(a_in)
+        spare = ticket(as(bea))                                     # a ticket not used yet
+        K.set_member!(kb, "RF", bea, "")
+        @test ended_by(b_end) == (K.COLLAB_ACCESS_ENDED, "You can no longer write in RF")
+        @test !haskey(K.COLLAB_TICKETS, spare)
+        # The others are told to drop Bea's page, direct connections to it included.
+        @test timedwait(() -> isready(a_in), 5.0) == :ok && told(a_in) == [Dict("type" => "removed", "ids" => ["page-b"])]
+        # A page cannot send that itself: what it publishes reaches the others as `publish`.
+        K.HTTP.WebSockets.send(c, K.JSON.json(Dict("type" => "removed", "ids" => ["page-a"])))
+        K.set_roles!(kb, cy, ["Reader"])                            # may look at work, not change it
+        @test ended_by(c_end)[1] == K.COLLAB_ACCESS_ENDED
+        K.set_disabled!(kb, dee, true)
+        @test ended_by(d_end)[1] == K.COLLAB_ACCESS_ENDED
+        K.revoke_token!(kb, eve_token.id)
+        @test ended_by(e_end)[1] == K.COLLAB_ACCESS_ENDED
+        # Ada was never touched: still in the room, alone now.
+        @test open_(a_end)
+        @test timedwait(() -> [p.name for p in only(K.collab_rooms("RF")).people] == [K.caller_name(as(ada))], 5.0) == :ok
+        # Nothing more to end: a check finds no one.
+        @test isempty(K.collab_recheck!(kb))
+        close(a)
+    finally
+        close(server)
+        close(kb)
+    end
+end
+
 @zset "a notebook hub the knowledge base hosts" begin
     sh = shared_config(sign_up = :open, default_role = "Reader")
     kb = open_kb(temp_config(shared = sh, layers = Layer[]))
@@ -3210,9 +3287,24 @@ end
         @test t.status == 200 && j["room"] == "RF/doc-1" && j["project"] == "RF" && length(j["ticket"]) == 48
         @test endswith(j["ws"], "/api/collab?ticket=" * j["ticket"])
         @test go(req("POST", "/.zemi/ticket"; host, cookie = hosted, headers = ["Origin" => "https://evil.example"], body = "{}")).status == 403
-        # Taken off the project, the cookie no longer passes the check.
-        K.set_member!(kb, "RF", bea, "")
-        @test go(req("GET", "/.zemi/check"; host, cookie = hosted)).status == 401
+        # Taken off the project, the cookie no longer passes the check, the session is gone, and the hub
+        # is told, with the secret the two share, to close the person's sockets.
+        told = Channel{Any}(4)
+        hub = K.HTTP.serve!("127.0.0.1", 0) do r
+            put!(told, (K.HTTP.header(r, "X-Zemi-Hub-Secret"), r.target, K.JSON.parse(String(r.body))))
+            K.HTTP.Response(200, "{}")
+        end
+        try
+            withenv("ZEMI_HOSTED_SLATE_HUB" => "http://127.0.0.1:$(K.HTTP.port(hub))", "ZEMI_HOSTED_SLATE_SECRET" => "s3cret") do
+                K.set_member!(kb, "RF", bea, "")
+                @test go(req("GET", "/.zemi/check"; host, cookie = hosted)).status == 401
+                @test all(s -> s.user_id != bea, values(K.HOSTED_SESSIONS))
+                @test timedwait(() -> isready(told), 10.0) == :ok
+                @test take!(told) == ("s3cret", "/api/collab/access-ended", Dict("users" => [string(bea)]))
+            end
+        finally
+            close(hub)
+        end
         # On another host, `/.zemi/` is not the hub's.
         @test go(req("GET", "/.zemi/check"; cookie = hosted)).status != 200
     end

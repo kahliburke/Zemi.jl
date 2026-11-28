@@ -30,7 +30,57 @@ function hosted_caller(kb::KB, req::HTTP.Request)
     isempty(secret) && return ANONYMOUS
     s = lock(() -> get(HOSTED_SESSIONS, secret_hash(secret), nothing), HOSTED_LOCK)
     (s === nothing || s.expires < time()) && return ANONYMOUS
+    ismissing(scalar(kb, "SELECT id FROM users WHERE id = ?", (s.user_id,))) && return ANONYMOUS
     return account_caller(kb, s.user_id, :session)
+end
+
+"""
+    hosted_recheck!(kb) -> Set{Tuple{Int,String}}
+
+Drop the hosted hub's sessions and codes of people who no longer contribute to its project.
+Returns `(user id, project)` for each of them (see [`collab_recheck!`](@ref)).
+"""
+function hosted_recheck!(kb::KB)
+    h = hosted_slate()
+    ended = Set{Tuple{Int,String}}()
+    h === nothing && return ended
+    held = lock(HOSTED_LOCK) do
+        Set{Int}(s.user_id for d in (HOSTED_SESSIONS, HOSTED_CODES) for s in values(d))
+    end
+    for uid in held
+        who = ismissing(scalar(kb, "SELECT id FROM users WHERE id = ?", (uid,))) ? ANONYMOUS : account_caller(kb, uid, :session)
+        project_access(kb, who, h.project) >= CONTRIBUTE || push!(ended, (uid, h.project))
+    end
+    gone = Set(first.(ended))
+    lock(HOSTED_LOCK) do
+        filter!(((_, s),) -> !(s.user_id in gone) && s.expires >= time(), HOSTED_SESSIONS)
+        filter!(((_, c),) -> !(c.user_id in gone) && c.expires >= time(), HOSTED_CODES)
+    end
+    return ended
+end
+
+"""
+    hosted_access_ended(ended)
+
+Tell the hosted hub to close the page sockets of the people in `ended` (`(user id, project)`, those
+of its project), in the background. The hub is reached at its own address on this machine,
+`ZEMI_HOSTED_SLATE_HUB` (e.g. `http://127.0.0.1:8795`), with the secret the two share,
+`ZEMI_HOSTED_SLATE_SECRET`; without them there is nothing to tell.
+"""
+function hosted_access_ended(ended)
+    h = hosted_slate()
+    hub, secret = get(ENV, "ZEMI_HOSTED_SLATE_HUB", ""), get(ENV, "ZEMI_HOSTED_SLATE_SECRET", "")
+    (h === nothing || isempty(hub) || isempty(secret)) && return nothing
+    users = sort!([string(uid) for (uid, project) in ended if project == h.project])
+    isempty(users) && return nothing
+    Threads.@spawn try
+        HTTP.post(rstrip(hub, '/') * "/api/collab/access-ended",
+                  ["Content-Type" => "application/json", "X-Zemi-Hub-Secret" => secret],
+                  JSON.json(Dict("users" => users)); request_timeout = 10, retry = false)
+    catch e
+        @warn "Could not tell the hosted hub whose access ended" exception = e
+    end
+    return nothing
 end
 
 """

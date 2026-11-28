@@ -511,7 +511,8 @@ function start_shared(; kaimon_mode::Union{Symbol,Nothing} = nothing, dev::Bool 
     begin_sources() = (STARTING[] = false; push!(r.tasks, follow_sources(db)); catch_up_libraries!(db); upgrade_landscape(db))
     ready === nothing ? begin_sources() : @async (try wait(ready) catch end; begin_sources())
     db.config.dataset.role == :none || start_import(db)
-    push!(r.tasks, follow_dataset!(db), start_watch!(db), follow_backups(db), follow_offsite(db), follow_notifications(db))
+    push!(r.tasks, follow_dataset!(db), start_watch!(db), follow_backups(db), follow_offsite(db), follow_notifications(db),
+                   follow_access(db))
     hosted && push!(r.tasks, start_autosync!(db))
     dev && push!(r.stops, start_dev!(db; api = "http://127.0.0.1:$(db.config.shared.port)", dev_port))
     return r

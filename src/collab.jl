@@ -30,11 +30,16 @@ mutable struct CollabPeer
     const since::String
     const topics::Set{String}
     const sending::ReentrantLock
+    const caller::Caller
+    const project::String
+    const ids::Set{String}      # the page ids it announces itself by, for the others to drop it by
 end
 
 const COLLAB_TICKETS = Dict{String,CollabTicket}()
 "Each topic's subscribers."
 const COLLAB_TOPICS = Dict{String,Set{CollabPeer}}()
+"Every open socket, subscribed to anything or not."
+const COLLAB_PEERS = Set{CollabPeer}()
 const COLLAB_LOCK = ReentrantLock()
 
 """
@@ -63,7 +68,7 @@ end
 function collab_admit(kb::KB, ticket::AbstractString)
     t = lock(() -> get(COLLAB_TICKETS, ticket, nothing), COLLAB_LOCK)
     (t === nothing || t.expires <= now(UTC)) && return nothing
-    project_access(kb, t.caller, t.project) >= CONTRIBUTE || return nothing
+    collab_reaches(kb, t.caller, t.project) || return nothing
     return t
 end
 
@@ -113,6 +118,10 @@ function collab_message!(p::CollabPeer, raw)
         end
     elseif kind == "publish"
         topic = get(m, "topic", nothing)
+        data = get(m, "data", nothing)
+        if data isa AbstractDict && get(data, "type", "") in ("announce", "here") && get(data, "from", nothing) isa AbstractString
+            lock(() -> length(p.ids) < 16 && push!(p.ids, data["from"]), COLLAB_LOCK)
+        end
         others = lock(COLLAB_LOCK) do
             topic isa AbstractString && topic in p.topics || return CollabPeer[]
             [q for q in COLLAB_TOPICS[topic] if q !== p]
@@ -143,7 +152,8 @@ function collab_socket(kb::KB, stream::HTTP.Stream)
     end
     # From any page: the notebook's is its hub's, another origin than this, and the ticket is what admits it.
     HTTP.WebSockets.upgrade(stream; maxframesize = COLLAB_MAX_FRAME, check_origin = (_...) -> true) do ws
-        p = CollabPeer(ws, t.room, caller_name(t.caller), now_iso(), Set{String}(), ReentrantLock())
+        p = CollabPeer(ws, t.room, caller_name(t.caller), now_iso(), Set{String}(), ReentrantLock(), t.caller, t.project, Set{String}())
+        lock(() -> push!(COLLAB_PEERS, p), COLLAB_LOCK)
         try
             for raw in ws
                 collab_message!(p, raw)
@@ -153,6 +163,7 @@ function collab_socket(kb::KB, stream::HTTP.Stream)
         finally
             lock(COLLAB_LOCK) do
                 foreach(topic -> collab_unsubscribe!(p, topic), collect(p.topics))
+                delete!(COLLAB_PEERS, p)
             end
         end
     end
@@ -189,6 +200,86 @@ function service_handler(kb::KB, respond)
         collab = HTTP.WebSockets.isupgrade(stream.message) && HTTP.URI(target).path == "/api/collab"
         collab ? Base.invokelatest(collab_socket, kb, stream) : plain(stream)
     end
+end
+
+# ── Access ending ─────────────────────────────────────────────────────────────────────────────────
+# A ticket and a socket are checked when they are used, but a socket stays open, and a page keeps its
+# hosted hub's session, long after. So when someone no longer reaches a project (taken off it, a role
+# or its permissions changed, their account disabled or their token revoked), what they hold there
+# ends too: their sockets in its rooms close with a reason the page shows, their tickets and hosted
+# sessions go, and the hosted hub is told to close its sockets for them. Changes to who reaches what
+# call `access_changed!`; a check every minute catches anything else.
+
+"Whether `caller`, as they are now, may write in `project`'s rooms."
+collab_reaches(kb::KB, caller::Caller, project::AbstractString) =
+    project_access(kb, current_caller(kb, caller), project) >= CONTRIBUTE
+
+"The close code of a room socket whose person no longer reaches its project; its reason says so."
+const COLLAB_ACCESS_ENDED = 4403
+
+# Close `p`'s socket, and tell the others in its room to drop its page, with any direct connection
+# they have to it: that one does not pass through here. Only this service sends `removed`; a page's own
+# messages reach the others as `publish`.
+function collab_close(p::CollabPeer, why::AbstractString)
+    try
+        lock(() -> HTTP.WebSockets.close(p.ws, HTTP.WebSockets.CloseFrameBody(COLLAB_ACCESS_ENDED, why)), p.sending)
+    catch
+        # Already closing: its own loop ends and takes it out.
+    end
+    others, ids = lock(COLLAB_LOCK) do
+        [q for q in COLLAB_PEERS if q.room == p.room && q !== p], collect(p.ids)
+    end
+    isempty(ids) && return
+    msg = JSON.json(Dict("type" => "removed", "ids" => ids))
+    foreach(q -> collab_send(q, msg), others)
+end
+
+"""
+    collab_recheck!(kb) -> Set{Tuple{Int,String}}
+
+Check again everyone holding a room socket, a ticket or a hosted hub's session, and end what each
+no longer reaches. Returns `(user id, project)` for each person whose access to a project ended and
+who held something there.
+"""
+function collab_recheck!(kb::KB)
+    memo = Dict{Tuple{Caller,String},Bool}()
+    reaches(c, project) = get!(() -> collab_reaches(kb, c, project), memo, (c, project))
+    ended = Set{Tuple{Int,String}}()
+    note(c, project) = c.user_id === nothing || push!(ended, (c.user_id, project))
+    for p in lock(() -> collect(COLLAB_PEERS), COLLAB_LOCK)
+        reaches(p.caller, p.project) && continue
+        note(p.caller, p.project)
+        collab_close(p, "You can no longer write in $(p.project)")
+    end
+    tickets = lock(() -> collect(COLLAB_TICKETS), COLLAB_LOCK)
+    gone = [k for (k, t) in tickets if t.expires <= now(UTC) || !reaches(t.caller, t.project)]
+    lock(() -> foreach(k -> delete!(COLLAB_TICKETS, k), gone), COLLAB_LOCK)
+    union!(ended, hosted_recheck!(kb))
+    return ended
+end
+
+"""
+    access_changed!(kb)
+
+Someone may no longer reach a project: end what they held there (see [`collab_recheck!`](@ref)),
+and tell the hosted hub whose access ended.
+"""
+function access_changed!(kb::KB)
+    ended = try
+        collab_recheck!(kb)
+    catch e
+        @warn "Ending the connections of people who lost access failed" exception = e
+        return nothing
+    end
+    isempty(ended) || hosted_access_ended(ended)
+    return nothing
+end
+
+"Check who reaches what every `seconds`, for changes nothing announced; the task."
+follow_access(kb::KB; seconds::Real = 60) = Threads.@spawn while !STOPPING[]
+    pause(seconds)
+    STOPPING[] && break
+    access_changed!(kb)
 end
 
 # ── Hubs' keys ────────────────────────────────────────────────────────────────────────────────────
