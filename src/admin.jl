@@ -415,6 +415,7 @@ route!("GET", "/api/me") do c
                                       "roles" => account === nothing ? String[] : user_roles(kb, account),
                                       "tokens" => account === nothing ? [] : [token_json(t) for t in tokens(kb; uid = account)],
                                       "slate" => account === nothing ? nothing : slate_settings(kb, account),
+                                      "slate_shared" => collab_on(kb),
                                       "permission_groups" => permission_groups_json()))
 end
 

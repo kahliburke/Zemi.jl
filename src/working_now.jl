@@ -180,8 +180,16 @@ function room_shot(kb::KB, viewer::Caller, room::AbstractString; presence = room
     return (; bytes = Vector{UInt8}(r.shot), type = String(r.shot_type))
 end
 
+"Where a visitor joins card `c`'s notebook: through the knowledge base to its project's hub, for a hosted one; else `\"\"`."
+function join_address(kb::KB, c)
+    s = hosted_slate(kb)
+    (c.hub == "hosted" && s !== nothing && c.project in s.projects && !isempty(c.address)) || return ""
+    return kb.config.shared.base_url * "/hosted/enter?to=" * HTTP.escapeuri("https://$(slate_host(s, c.project))$(c.address)")
+end
+
 route!("GET", "/api/collab/working"; need = "tasks.view") do c
-    (; on = collab_on(c.kb), cards = collab_on(c.kb) ? working_now(c.kb, c.caller) : NamedTuple[])
+    on = collab_on(c.kb)
+    (; on, cards = on ? [(; x..., join = x.drop_in == "no" ? "" : join_address(c.kb, x)) for x in working_now(c.kb, c.caller)] : NamedTuple[])
 end
 
 route!("POST", "/api/me/slate"; need = "tasks.view") do c
