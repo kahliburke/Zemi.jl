@@ -3482,6 +3482,49 @@ end
     close(kb)
 end
 
+@zset "a notebook shared with chosen people of its project admits and shows to them alone" begin
+    sh = shared_config(sign_up = :open, default_role = "Reader")
+    kb = open_kb(temp_config(; shared = sh, layers = Layer[], slate = K.SlateConfig(shared = true)))
+    K.ensure_roles!(kb)
+    account(email) = (uid = K.sign_in!(kb, sh, "Campus", email; email, verified = true); K.set_roles!(kb, uid, ["Learner"]); uid)
+    as(uid) = K.session_caller(kb, K.start_session!(kb, uid, sh))
+    ada, bea, cy, dee = account("ada@x.org"), account("bea@x.org"), account("cy@x.org"), account("dee@x.org")
+    K.create_project!(kb, "Reefs"; key = "RF", owner = ada, by = K.person("Ada"))
+    foreach(u -> K.set_member!(kb, "RF", u, "contributor"), (bea, cy))
+    K.set_member!(kb, "RF", dee, "viewer")
+    foreach(u -> K.set_slate_settings!(kb, u; show = "details", drop_in = "open"), (ada, bea, cy))
+
+    # Ada shares it first, so it is hers; the whole project is in it until she chooses.
+    K.room_notebook!(kb, as(ada), "RF", "doc-2"; title = "Draft", hub = "own")
+    a = K.room_access(kb, as(cy), "RF", "doc-2")
+    @test a.owner == ada && a.everyone && !a.may_change
+    @test K.collab_ticket!(kb, as(cy), "RF", "doc-2").room == "RF/doc-2"
+    held = K.collab_ticket!(kb, as(cy), "RF", "doc-2").ticket
+
+    # Shared with Bea alone: Bea and Ada are admitted, Cy is not, and Cy's ticket lapses.
+    @test_throws K.Refusal K.set_room_members!(kb, as(cy), "RF", "doc-2", [cy])        # not hers to change
+    @test_throws ErrorException K.set_room_members!(kb, as(ada), "RF", "doc-2", [dee])   # a viewer writes no notebooks
+    a = K.set_room_members!(kb, as(ada), "RF", "doc-2", [bea])
+    @test a.members == [bea] && !a.everyone
+    @test K.collab_ticket!(kb, as(bea), "RF", "doc-2").room == "RF/doc-2"
+    @test K.collab_ticket!(kb, as(ada), "RF", "doc-2").room == "RF/doc-2"
+    @test_throws K.Refusal K.collab_ticket!(kb, as(cy), "RF", "doc-2")
+    @test K.collab_admit(kb, held) === nothing
+
+    # Working now shows it to those it is shared with, and asking to join is for them too.
+    in_room = Dict("RF/doc-2" => [(; user_id = ada, name = "Ada", since = "2026-11-29T01:00:00Z", server = false)])
+    @test length(K.working_now(kb, as(bea); presence = in_room)) == 1
+    @test isempty(K.working_now(kb, as(cy); presence = in_room))
+    @test_throws "Nobody is in that notebook" K.knock!(kb, as(cy), "RF", "doc-2")
+
+    # Back to the whole project.
+    @test K.set_room_members!(kb, as(ada), "RF", "doc-2", Int[]).everyone
+    @test K.collab_ticket!(kb, as(cy), "RF", "doc-2").room == "RF/doc-2"
+    # A room nobody owns yet is taken by whoever chooses for it first, at sharing time.
+    @test K.set_room_members!(kb, as(bea), "RF", "doc-3", [cy]).owner == bea
+    close(kb)
+end
+
 @zset "the [slate] section of the config" begin
     @test !K.slate_hosted(K.slate_config(Dict{String,Any}()))
     s = K.slate_config(Dict{String,Any}("shared" => true, "hosted" => Dict{String,Any}("host" => "{project}.Slate.example.org",

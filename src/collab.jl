@@ -60,6 +60,8 @@ function collab_ticket!(kb::KB, caller::Caller, project::AbstractString, documen
     doc = strip(document)
     occursin(COLLAB_DOCUMENT, doc) || error("A document's id is letters, digits and . _ : -, up to 128")
     room = collab_room(key, doc)
+    room_admits(kb, caller, room) ||
+        not_permitted("Not permitted: this notebook of $key is shared with chosen people, and you are not one of them")
     ticket = bytes2hex(rand(SECRET_RNG, UInt8, 24))
     expires = now(UTC) + Hour(COLLAB_TICKET_HOURS)
     lock(COLLAB_LOCK) do
@@ -74,6 +76,7 @@ function collab_admit(kb::KB, ticket::AbstractString)
     t = lock(() -> get(COLLAB_TICKETS, ticket, nothing), COLLAB_LOCK)
     (t === nothing || t.expires <= now(UTC)) && return nothing
     collab_reaches(kb, t.caller, t.project) || return nothing
+    room_admits(kb, t.caller, t.room) || return nothing
     return t
 end
 
@@ -397,6 +400,9 @@ route!("POST", "/api/projects/:key/collab/ticket"; need = "tasks.edit", project 
     b = json_body(c)
     hub = String(get(b, "hub_key", ""))
     isempty(hub) || register_hub_key!(c.kb, c.caller, hub; label = String(get(b, "hub_label", "")))
+    # Shared with chosen people from the start (working_now.jl): before the ticket, so the room is theirs.
+    ms = get(b, "members", nothing)
+    ms isa AbstractVector && set_room_members!(c.kb, c.caller, c[:key], String(get(b, "document", "")), ms)
     t = collab_ticket!(c.kb, c.caller, c[:key], String(get(b, "document", "")))
     # What the page says of the notebook, for Working now (working_now.jl).
     nb = get(b, "notebook", nothing)
@@ -404,6 +410,18 @@ route!("POST", "/api/projects/:key/collab/ticket"; need = "tasks.edit", project 
         outline = get(nb, "outline", String[]), show = String(get(nb, "show", "")), drop_in = String(get(nb, "drop_in", "")),
         hub = String(get(nb, "hub", "")), address = String(get(nb, "address", "")))
     (; t..., hub_keys = room_hub_keys(c.kb, c[:key]))
+end
+
+# Who a notebook's room is shared with, and changing it (working_now.jl).
+route!("GET", "/api/projects/:key/collab/members"; need = "tasks.edit", project = CONTRIBUTE) do c
+    room_access(c.kb, c.caller, c[:key], get(c.params, "document", ""))
+end
+
+route!("POST", "/api/projects/:key/collab/members"; need = "tasks.edit", project = CONTRIBUTE) do c
+    b = json_body(c)
+    ms = get(b, "members", Any[])
+    ms isa AbstractVector || error("members is a list of account ids, empty for the whole project")
+    set_room_members!(c.kb, c.caller, c[:key], String(get(b, "document", "")), ms)
 end
 
 route!("GET", "/api/projects/:key/collab"; need = "tasks.view", project = VIEW) do c

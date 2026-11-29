@@ -31,6 +31,16 @@ migration!(35, [
         last_at TEXT NOT NULL,
         PRIMARY KEY (room, user_id))"""])
 
+# A notebook may be shared with chosen people of its project rather than all who contribute to it: its
+# room then admits only them and its owner, who shared it first, and it shows only to them. The owner,
+# or a maintainer of the project, changes who they are; someone taken off leaves the room at once.
+migration!(36, [
+    "ALTER TABLE room_notebooks ADD COLUMN owner_id INTEGER REFERENCES users(id) ON DELETE SET NULL",
+    """CREATE TABLE room_members (
+        room TEXT NOT NULL,
+        user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        PRIMARY KEY (room, user_id))"""])
+
 "How a person, or a notebook, may be seen: not at all, that they are in it, or with its outline and figure."
 const SHOW_LEVELS = ("off", "visible", "details")
 "How a person, or a notebook, may be joined: not at all, by asking, or straight away."
@@ -80,16 +90,88 @@ function room_notebook!(kb::KB, caller::Caller, project::AbstractString, documen
     heads = String[first(strip(String(h)), 120) for h in (outline isa AbstractVector ? outline : String[]) if h isa AbstractString][1:min(end, 60)]
     room = collab_room(key, doc)
     transaction(kb) do
-        execute!(kb, """INSERT INTO room_notebooks (room, project, document, title, outline, show, drop_in, hub, address, changed_at)
-                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        execute!(kb, """INSERT INTO room_notebooks (room, project, document, title, outline, show, drop_in, hub, address, changed_at, owner_id)
+                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                         ON CONFLICT(room) DO UPDATE SET title = excluded.title, outline = excluded.outline, show = excluded.show,
-                          drop_in = excluded.drop_in, hub = excluded.hub, address = excluded.address, changed_at = excluded.changed_at""",
-                 (room, key, doc, first(strip(title), 200), JSON.json(heads), show, drop_in, hub, first(address, 300), now_iso()))
+                          drop_in = excluded.drop_in, hub = excluded.hub, address = excluded.address, changed_at = excluded.changed_at,
+                          owner_id = coalesce(room_notebooks.owner_id, excluded.owner_id)""",
+                 (room, key, doc, first(strip(title), 200), JSON.json(heads), show, drop_in, hub, first(address, 300), now_iso(), caller.user_id))
         caller.user_id === nothing || execute!(kb, """INSERT INTO room_contributors (room, user_id, first_at, last_at) VALUES (?, ?, ?, ?)
                                                      ON CONFLICT(room, user_id) DO UPDATE SET last_at = excluded.last_at""",
                                                (room, caller.user_id, now_iso(), now_iso()))
     end
     return (; room, title = first(strip(title), 200))
+end
+
+"The people room `room` is shared with by choice, by account id; empty when it is shared with its whole project."
+room_members(kb::KB, room::AbstractString) =
+    Int[Int(r.user_id) for r in query(kb, "SELECT user_id FROM room_members WHERE room = ? ORDER BY user_id", (room,))]
+
+"The account that shared room `room` first, its owner, or `nothing`."
+room_owner(kb::KB, room::AbstractString) =
+    (o = scalar(kb, "SELECT owner_id FROM room_notebooks WHERE room = ?", (room,)); ismissing(o) || o === nothing ? nothing : Int(o))
+
+"""
+    room_admits(kb, caller, room) -> Bool
+
+Whether room `room` admits `caller`, as far as its being shared goes (reaching its project is checked
+apart): a room shared with its whole project admits everyone in it; one shared with chosen people,
+them and its owner. A project's hosted hub is in all its rooms.
+"""
+function room_admits(kb::KB, caller::Caller, room::AbstractString)
+    caller.via == :hosted_hub && return true
+    chosen = room_members(kb, room)
+    isempty(chosen) && return true
+    caller.user_id === nothing && return false
+    return caller.user_id in chosen || caller.user_id == room_owner(kb, room)
+end
+
+"""
+    room_access(kb, caller, project, document) -> NamedTuple
+
+Who `document`'s room in `project` is shared with: `(; owner, members, everyone, may_change)`,
+`owner` and `members` account ids (`members` empty and `everyone` true when it is the whole
+project's), and whether `caller` may change it (its owner, a maintainer of the project, or anyone
+contributing to the project when the room has no owner yet).
+"""
+function room_access(kb::KB, caller::Caller, project::AbstractString, document::AbstractString)
+    key = need_project!(kb, caller, project, CONTRIBUTE)
+    room = collab_room(key, strip(document))
+    owner, chosen = room_owner(kb, room), room_members(kb, room)
+    may = project_access(kb, caller, key) >= MAINTAIN || owner === nothing || owner == caller.user_id
+    return (; owner, members = chosen, everyone = isempty(chosen), may_change = may)
+end
+
+"""
+    set_room_members!(kb, caller, project, document, members) -> NamedTuple
+
+Share `document`'s room in `project` with the people `members` (account ids, each contributing to the
+project), or with the whole project when `members` is empty. Its owner or a maintainer of the project
+may; a room without an owner becomes `caller`'s. Whoever is in the room and no longer admitted is let
+go from it. Returns [`room_access`](@ref) as it is now.
+"""
+function set_room_members!(kb::KB, caller::Caller, project::AbstractString, document::AbstractString, members)
+    key = need_project!(kb, caller, project, CONTRIBUTE)
+    doc = strip(document)
+    occursin(COLLAB_DOCUMENT, doc) || error("A document's id is letters, digits and . _ : -, up to 128")
+    room_access(kb, caller, key, doc).may_change ||
+        not_permitted("Not permitted: who a notebook is shared with is for whoever shared it, or a maintainer of $key")
+    ids = unique(Int[Int(m) for m in members])
+    for uid in ids
+        project_access(kb, account_caller(kb, uid, :session), key) >= CONTRIBUTE ||
+            error("Account $uid does not contribute to $key, so a notebook of it cannot be shared with them")
+    end
+    room = collab_room(key, doc)
+    transaction(kb) do
+        execute!(kb, """INSERT INTO room_notebooks (room, project, document, changed_at, owner_id) VALUES (?, ?, ?, ?, ?)
+                        ON CONFLICT(room) DO UPDATE SET owner_id = coalesce(room_notebooks.owner_id, excluded.owner_id)""",
+                 (room, key, doc, now_iso(), caller.user_id))
+        execute!(kb, "DELETE FROM room_members WHERE room = ?", (room,))
+        foreach(uid -> execute!(kb, "INSERT INTO room_members (room, user_id) VALUES (?, ?)", (room, uid)), ids)
+    end
+    gone = lock(() -> [p for p in COLLAB_PEERS if p.room == room], COLLAB_LOCK)
+    foreach(p -> room_admits(kb, p.caller, room) || collab_close(p, "This notebook is no longer shared with you"), gone)
+    return room_access(kb, caller, key, doc)
 end
 
 "How often a notebook's figure is taken, at most."
@@ -152,6 +234,7 @@ function working_now(kb::KB, viewer::Caller; presence = room_presence())
     for (room, here) in sort!(collect(presence); by = first)
         project = String(split(room, '/'; limit = 2)[1])
         get!(() -> project_access(kb, viewer, project) >= VIEW, seen, project) || continue
+        room_admits(kb, viewer, room) || continue          # shared with chosen people: shown to them
         nb = query(kb, "SELECT * FROM room_notebooks WHERE room = ?", (room,))
         nb = isempty(nb) ? nothing : only(nb)
         persons = unique(x -> x.user_id, [x for x in here if !x.server && x.user_id !== nothing])
@@ -210,6 +293,7 @@ function knock!(kb::KB, caller::Caller, project::AbstractString, document::Abstr
     key = need_project!(kb, caller, project, CONTRIBUTE)
     caller.user_id === nothing && error("Asking to join belongs to accounts")
     room = collab_room(key, strip(document))
+    room_admits(kb, caller, room) || not_found("Nobody is in that notebook now")     # shared with others: not known to them
     pages = lock(() -> [p for p in COLLAB_PEERS if p.room == room && room_page(p) && p.caller.via != :hosted_hub && p.caller.user_id != caller.user_id], COLLAB_LOCK)
     isempty(pages) && error("Nobody is in that notebook now")
     id = bytes2hex(rand(SECRET_RNG, UInt8, 12))
