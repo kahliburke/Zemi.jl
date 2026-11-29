@@ -371,6 +371,11 @@ route!("POST", "/api/projects/:key/collab/ticket"; need = "tasks.edit", project 
     hub = String(get(b, "hub_key", ""))
     isempty(hub) || register_hub_key!(c.kb, c.caller, hub; label = String(get(b, "hub_label", "")))
     t = collab_ticket!(c.kb, c.caller, c[:key], String(get(b, "document", "")))
+    # What the page says of the notebook, for Working now (working_now.jl).
+    nb = get(b, "notebook", nothing)
+    nb isa AbstractDict && room_notebook!(c.kb, c.caller, c[:key], String(get(b, "document", "")); title = String(get(nb, "title", "")),
+        outline = get(nb, "outline", String[]), show = String(get(nb, "show", "")), drop_in = String(get(nb, "drop_in", "")),
+        hub = String(get(nb, "hub", "")), address = String(get(nb, "address", "")))
     (; t..., hub_keys = room_hub_keys(c.kb, c[:key]))
 end
 

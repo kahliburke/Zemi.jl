@@ -3349,6 +3349,69 @@ end
     end
 end
 
+@zset "who is working on which notebook, as each person and notebook lets it be seen" begin
+    sh = shared_config(sign_up = :open, default_role = "Reader")
+    kb = open_kb(temp_config(; shared = sh, layers = Layer[], slate = K.SlateConfig(shared = true)))
+    K.ensure_roles!(kb)
+    account(email) = (uid = K.sign_in!(kb, sh, "Campus", email; email, verified = true); K.set_roles!(kb, uid, ["Learner"]); uid)
+    as(uid) = K.session_caller(kb, K.start_session!(kb, uid, sh))
+    ada, bea, cy, dee, eve = account("ada@x.org"), account("bea@x.org"), account("cy@x.org"), account("dee@x.org"), account("eve@x.org")
+    K.create_project!(kb, "Reefs"; key = "RF", owner = ada, by = K.person("Ada"))
+    foreach(u -> K.set_member!(kb, "RF", u, "contributor"), (bea, cy))
+    K.set_member!(kb, "RF", dee, "viewer")
+    here(people...) = Dict("RF/doc-1" => [(; user_id = u, name = n, since = "2026-11-29T0$(i):00:00Z", server = false)
+                                          for (i, (u, n)) in enumerate(people)])
+    cards(viewer, presence) = K.working_now(kb, as(viewer); presence)
+    two = here(ada => "Ada", bea => "Bea")
+
+    # Nobody chose to be seen: no card, except for someone in the room.
+    @test isempty(cards(dee, two))
+    @test length(cards(ada, two)) == 1
+    # Each chose: the most private choice holds. Visible: the names, no details.
+    K.set_slate_settings!(kb, ada; show = "details", drop_in = "open")
+    K.set_slate_settings!(kb, bea; show = "visible", drop_in = "ask")
+    K.room_notebook!(kb, as(ada), "RF", "doc-1"; title = "Reef survey", outline = ["Data", "Bootstrap"], hub = "own")
+    c = only(cards(dee, two))
+    @test c.title == "Reef survey" && [p.name for p in c.people] == ["Ada", "Bea"] && c.others == 0
+    @test c.details === nothing && c.drop_in == "ask" && c.hub == "own"
+    # Both with details: the outline and who has written in it.
+    K.set_slate_settings!(kb, bea; show = "details")
+    c = only(cards(dee, two))
+    @test c.details.outline == ["Data", "Bootstrap"] && c.details.contributors == ["ada@x.org"] && !c.details.shot
+    # Someone who chose not to be seen is counted, never named, and holds the notebook back.
+    three = here(ada => "Ada", bea => "Bea", cy => "Cy")
+    @test isempty(cards(dee, three))
+    # A notebook's own choice holds for everyone in it.
+    K.room_notebook!(kb, as(ada), "RF", "doc-1"; title = "Reef survey", show = "visible", drop_in = "no")
+    c = only(cards(dee, three))
+    @test [p.name for p in c.people] == ["Ada", "Bea"] && c.others == 1 && c.details === nothing && c.drop_in == "no"
+    K.room_notebook!(kb, as(ada), "RF", "doc-1"; title = "Reef survey", show = "off")
+    @test isempty(cards(dee, two)) && length(cards(bea, two)) == 1
+    # Someone who cannot see the project sees none of its notebooks.
+    K.room_notebook!(kb, as(ada), "RF", "doc-1"; title = "Reef survey", outline = ["Data"], show = "details")
+    @test isempty(cards(eve, two)) && length(cards(dee, two)) == 1
+    # The project's hosted hub in the room is its server, not a person.
+    c = only(cards(dee, merge(two, Dict("RF/doc-1" => [two["RF/doc-1"]; (; user_id = nothing, name = "RF server", since = "x", server = true)]))))
+    @test c.server && length(c.people) == 2
+    # Only a contributor says what a notebook is.
+    @test_throws K.Refusal K.room_notebook!(kb, as(dee), "RF", "doc-1"; title = "Mine now")
+    @test_throws ErrorException K.room_notebook!(kb, as(ada), "RF", "doc-1"; show = "everything")
+    @test_throws ErrorException K.room_notebook!(kb, as(ada), "RF", "doc-1"; address = "https://elsewhere.example/n/x")
+    @test_throws ErrorException K.set_slate_settings!(kb, ada; show = "loud")
+    # Its latest figure, at most once a minute, seen by those who see it with details.
+    png = UInt8[0x89, 0x50, 0x4e, 0x47, 1, 2, 3]
+    @test K.room_shot!(kb, as(ada), "RF", "doc-1", png, "image/png")
+    @test !K.room_shot!(kb, as(ada), "RF", "doc-1", UInt8[9], "image/png")
+    @test_throws ErrorException K.room_shot!(kb, as(ada), "RF", "doc-1", png, "text/html")
+    @test K.room_shot(kb, as(dee), "RF/doc-1"; presence = two).bytes == png
+    @test K.room_shot(kb, as(eve), "RF/doc-1"; presence = two) === nothing
+    K.room_notebook!(kb, as(ada), "RF", "doc-1"; title = "Reef survey", show = "visible")
+    @test K.room_shot(kb, as(dee), "RF/doc-1"; presence = two) === nothing
+    # Through the API: a person's own choices, and the list.
+    @test K.slate_settings(kb, cy) == (; show = "off", drop_in = "no")
+    close(kb)
+end
+
 @zset "the [slate] section of the config" begin
     @test !K.slate_hosted(K.slate_config(Dict{String,Any}()))
     s = K.slate_config(Dict{String,Any}("shared" => true, "hosted" => Dict{String,Any}("host" => "{project}.Slate.example.org",

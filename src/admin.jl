@@ -414,6 +414,7 @@ route!("GET", "/api/me") do c
     merge(me_json(kb, c.caller), Dict("accounts" => account !== nothing,
                                       "roles" => account === nothing ? String[] : user_roles(kb, account),
                                       "tokens" => account === nothing ? [] : [token_json(t) for t in tokens(kb; uid = account)],
+                                      "slate" => account === nothing ? nothing : slate_settings(kb, account),
                                       "permission_groups" => permission_groups_json()))
 end
 
