@@ -13,6 +13,8 @@
 const HOSTED_COOKIE = "zemi_hosted"
 const HOSTED_CODES = Dict{String,NamedTuple}()      # one-time code → (; user_id, project, expires)
 const HOSTED_SESSIONS = Dict{String,NamedTuple}()   # secret hash → (; user_id, project, expires)
+"Sessions dropped because their person lost access, until they would have expired: secret hash → expiry."
+const HOSTED_REVOKED = Dict{String,Float64}()
 const HOSTED_LOCK = ReentrantLock()
 const HOSTED_SESSION_HOURS = 12
 "Each hosted hub's CURVE public key, by project, as it gave it with its last ticket: vouched for in its project's rooms."
@@ -74,6 +76,10 @@ function hosted_recheck!(kb::KB)
         (hosted_for(kb, project) && project_access(kb, who, project) >= CONTRIBUTE) || push!(ended, (uid, project))
     end
     lock(HOSTED_LOCK) do
+        for (h, s) in HOSTED_SESSIONS
+            (s.user_id, s.project) in ended && (HOSTED_REVOKED[h] = s.expires)
+        end
+        filter!(((_, e),) -> e >= time(), HOSTED_REVOKED)
         filter!(((_, s),) -> !((s.user_id, s.project) in ended) && s.expires >= time(), HOSTED_SESSIONS)
         filter!(((_, c),) -> !((c.user_id, c.project) in ended) && c.expires >= time(), HOSTED_CODES)
     end
@@ -170,10 +176,35 @@ function hosted_enter_response(kb::KB, req::HTTP.Request, params)
 end
 
 """
+    hosted_ended_response(why) -> HTTP.Response
+
+`/.zemi/ended?why=member|signin` on a hosted hub's host: where a notebook page goes once its person
+can no longer use the hub. It says so and offers nothing further, clears the browser's cache and
+storage for the hub's host, so nothing of the notebook stays in the browser, and ends the hub's
+cookie. It leaves other cookies alone: `Clear-Site-Data` would clear them for the whole domain,
+signing the person out of the knowledge base too.
+"""
+function hosted_ended_response(why::AbstractString)
+    lead = why == "signin" ? "Your sign-in to this notebook's project has lapsed. Sign in to the knowledge base again to come back." :
+                             "You are no longer a member of this notebook's project."
+    html = """<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+        <title>Access ended</title><style>body{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;
+        background:#0d1020;color:#e8eaf2;font:15px/1.5 -apple-system,"Helvetica Neue",sans-serif}
+        div{max-width:440px;padding:26px 30px;border-radius:12px;background:#151a2b;border:1px solid #2c3454;text-align:center}
+        h1{margin:0 0 8px;font-size:19px;font-weight:600}p{margin:0;color:#aab2cc}</style></head>
+        <body><div role="alertdialog" aria-labelledby="h"><h1 id="h">Your access to this notebook ended</h1>
+        <p>$(lead) You can close this page.</p></div></body></html>"""
+    return HTTP.Response(200, ["Content-Type" => "text/html; charset=utf-8", "Cache-Control" => "no-store",
+                               "Clear-Site-Data" => "\"cache\", \"storage\"",
+                               "Set-Cookie" => "$HOSTED_COOKIE=; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=0"], html)
+end
+
+"""
     hosted_response(kb, req, parts, params) -> HTTP.Response
 
 `/.zemi/*` on a hosted project's hub host: `enter` redeems a code for the hub's cookie; `check` is
-Caddy's question before each request to the hub (200 with who is asking, or sent to sign in); `ticket`
+Caddy's question before each request to the hub (200 with who is asking, or sent to sign in); `ended`
+is where a page goes once its person can no longer use the hub (`hosted_ended_response`); `ticket`
 is a room ticket for the person, so they join a notebook's room as themselves. With the secret the hub
 shares with the knowledge base, the hub itself is given `hub-ticket`, a ticket to a notebook's room as
 the project's server (its CURVE key, sent with it, vouched for there from then on), and `hub-keys`,
@@ -207,14 +238,20 @@ function hosted_response(kb::KB, req::HTTP.Request, parts, params)
         hosted_hub_secret(kb, req, project) || return json_response(Dict("error" => "Not this project's hub"); status = 403)
         return json_response(Dict("keys" => room_hub_keys(kb, project)))
     end
+    parts == [".zemi", "ended"] && return hosted_ended_response(get(params, "why", ""))
     caller = hosted_caller(kb, req, project)
     if parts == [".zemi", "check"]
         if caller.via == :anonymous || project_access(kb, caller, project) < CONTRIBUTE
-            # A page is sent to sign in; anything else (the page's own requests, its socket) is refused.
+            # A page is sent to sign in; anything else (the page's own requests, its socket) is refused:
+            # 403 for someone who is not, or is no longer, a contributor, and 401 for a cookie that
+            # names no one, which is how the hub tells lost membership from a lapsed sign-in.
             uri = HTTP.header(req, "X-Forwarded-Uri", "/")
             page = req.method == "GET" && occursin("text/html", HTTP.header(req, "Accept", ""))
-            return page ? redirect("$base/hosted/enter?to=" * HTTP.escapeuri("https://$host$uri")) :
-                          HTTP.Response(401, ["Content-Type" => "text/plain; charset=utf-8"], "Sign in at $base first.")
+            page && return redirect("$base/hosted/enter?to=" * HTTP.escapeuri("https://$host$uri"))
+            revoked = lock(() -> haskey(HOSTED_REVOKED, secret_hash(cookie(req, HOSTED_COOKIE))), HOSTED_LOCK)
+            return caller.via == :anonymous && !revoked ?
+                HTTP.Response(401, ["Content-Type" => "text/plain; charset=utf-8"], "Sign in at $base first.") :
+                HTTP.Response(403, ["Content-Type" => "text/plain; charset=utf-8"], "You are not one of $(project)'s contributors.")
         end
         return HTTP.Response(200, ["X-Zemi-User" => string(caller.user_id), "X-Zemi-Name" => caller_name(caller),
                                    "X-Zemi-Project" => project])

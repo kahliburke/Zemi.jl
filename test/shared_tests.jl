@@ -3298,6 +3298,14 @@ end
         page = go(req("GET", "/.zemi/check"; host, headers = ["Accept" => "text/html", "X-Forwarded-Uri" => "/n/x"]))
         @test page.status == 302 && occursin("/hosted/enter?to=", loc(page))
         @test go(req("GET", "/.zemi/check"; host)).status == 401
+        # Where a page goes once its person can no longer use the hub: it says so, links nowhere, and
+        # clears what the browser keeps for the hub's host.
+        gone = go(req("GET", "/.zemi/ended?why=member"; host))
+        @test gone.status == 200 && occursin("no longer a member", String(gone.body)) && !occursin("<a ", String(gone.body))
+        @test occursin("\"storage\"", K.HTTP.header(gone, "Clear-Site-Data")) && occursin("\"cache\"", K.HTTP.header(gone, "Clear-Site-Data"))
+        @test !occursin("cookies", K.HTTP.header(gone, "Clear-Site-Data"))   # that would sign them out of the knowledge base
+        @test startswith(K.HTTP.header(gone, "Set-Cookie"), "zemi_hosted=;") && occursin("Max-Age=0", K.HTTP.header(gone, "Set-Cookie"))
+        @test occursin("sign-in", String(go(req("GET", "/.zemi/ended?why=signin"; host)).body))
         # RF's cookie does not open OT's hub.
         @test go(req("GET", "/.zemi/check"; host = othost, cookie = hosted)).status == 401
         # The knowledge base's own session does not open the hub, nor the hub's cookie the knowledge base.
@@ -3333,7 +3341,7 @@ end
         # Taken off the project, the cookie no longer passes the check, the session is gone, and RF's hub
         # is told, with its own secret, to close the person's sockets.
         K.set_member!(kb, "RF", bea, "")
-        @test go(req("GET", "/.zemi/check"; host, cookie = hosted)).status == 401
+        @test go(req("GET", "/.zemi/check"; host, cookie = hosted)).status == 403     # lost access, not a lapsed sign-in
         @test all(s -> s.user_id != bea, values(K.HOSTED_SESSIONS))
         @test timedwait(() -> isready(told), 10.0) == :ok
         @test take!(told) == (rfsecret, "/api/collab/access-ended", Dict("users" => [string(bea)]))
