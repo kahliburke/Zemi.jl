@@ -9,7 +9,7 @@ import { COLOUR_BY, RAMP_CSS, SCALES, SIZE_BY, SIZES, KIND_COLOURS, LINK_COLOURS
          type LegendRow } from './kbExplore'
 
 const props = defineProps<{ legend: LegendRow[]; litRow: string | null; hereRow: string | null; subset: string; projects: { key: string; name: string }[] | null
-                            layouts: { umap: boolean; pacmap: boolean }; flying: boolean; least: number
+                            layouts: { umap: boolean; pacmap: boolean }; flying: boolean; least: number; canMap: boolean
                             scaleAt: ((t: number, from: boolean) => string) | null }>()
 const emit = defineEmits<{ goToRow: [key: string]; map: [spec: string] }>()
 const { panel, colourBy, sizeBy, shadeBy, layout, shownLinks, shownKinds, showUnlinked, threshold, view, span } = useSettings()
@@ -76,7 +76,7 @@ function mapRow(r: LegendRow) {
         <li v-for="r in legend" :key="r.key"><button :class="{ on: litRow === r.key, here: hereRow === r.key }" :title="`Go to ${r.label}`" @click="$emit('goToRow', r.key)">
           <i class="kbx-swatch" :style="{ background: r.colour }"></i>
           <span class="kbx-key-label">{{ r.label }}</span><span class="kbx-key-count">{{ r.count }}</span></button>
-          <button v-if="r.key[0] === 'c'" class="kbx-map-row" :class="{ few: few(r) }" :data-tip="mapTip(r)"
+          <button v-if="r.key[0] === 'c' && canMap" class="kbx-map-row" :class="{ few: few(r) }" :data-tip="mapTip(r)"
                   :aria-label="`Map ${r.label} by itself`" :aria-disabled="few(r) || undefined" :aria-description="few(r) ? mapTip(r) : undefined"
                   @click="mapRow(r)"><KBIcon name="zoom_in" :size="15" /></button></li>
       </ul>

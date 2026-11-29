@@ -163,12 +163,13 @@ export function latest() {
 // Start what a component does with the API once it answers, only if the component is still there
 // then: `start` may return a function that stops it (a timer, a listener), run when the component
 // goes. Registered before any wait, so nothing it starts outlives the page.
-export function onLive(start: () => void | (() => void) | Promise<void | (() => void)>) {
+// `andStatic` starts it on a static copy of the site too, for what can read the site's own files there.
+export function onLive(start: () => void | (() => void) | Promise<void | (() => void)>, andStatic = false) {
   let alive = true
   let stop: void | (() => void)
   onMounted(async () => {
     await connect()
-    if (!alive || mode.value !== 'live') return
+    if (!alive || (mode.value !== 'live' && !(andStatic && mode.value === 'static'))) return
     stop = await start()
     if (!alive) stop?.()
   })

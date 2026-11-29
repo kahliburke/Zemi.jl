@@ -20,6 +20,9 @@
   not know): fetched when papers are recorded, or for those already here with **Fetch references** or
   `zemi references`, with nothing summarized or embedded again. Their citations show on the paper's
   page, in **Cited by**, on the explore page and in the missing works. Schema 33 keeps them.
+- **Explore on a static copy**: the site is built with the explore page's map, of the documents open
+  to anyone, and each document's card and nearest, so the demo and other static copies can explore
+  without the service. Search there matches titles; mapping a part by itself needs the service.
 - **Clusters by Leiden**: the landscape's clusters, and those a map of a part finds for itself, are
   the communities of the graph joining each document to its nearest in meaning, rather than k-means.
   They follow the map's regions more closely, and keep their papers and names as the library changes.

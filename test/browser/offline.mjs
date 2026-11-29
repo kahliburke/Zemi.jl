@@ -63,6 +63,14 @@ try {
   const summary = await page.locator('.kbpp .tip.custom-block > div').first().innerText()
   assert.ok(summary.trim())
 
+  // The explore page, from the site's own files: the map drawn, and a document's card with its text.
+  await page.goto(url + 'kb/explore.html')
+  await page.waitForFunction(() => window.__kbExplore?.settled(), undefined, { timeout: 60000 })
+  const spot = await page.evaluate(() => window.__kbExplore.ids().map(id => window.__kbExplore.screenOf(id)).find(s => s?.open))
+  assert.ok(spot)
+  await page.mouse.click(spot.x, spot.y)
+  await page.locator('.kbx-card [data-share-text]').waitFor()
+
   forbidden = new URL(article).pathname
   assert.equal((await page.goto(article)).status(), 403)
   forbidden = ''
@@ -86,7 +94,7 @@ try {
   assert.equal(await page.locator('.kbpp .tip.custom-block > div').first().innerText(), summary)
   assert.equal((await page.goto(url + 'never-published.html')).status(), 503)
   assert.equal(await page.locator('h1').innerText(), 'You’re offline')
-  console.log('Offline launch, keyword search, article navigation and reload passed.')
+  console.log('The explore page, offline launch, keyword search, article navigation and reload passed.')
 } finally {
   await browser?.close()
   server.close()

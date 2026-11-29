@@ -7,7 +7,6 @@
 -->
 <script setup lang="ts">
 import KBTitle from './KBTitle.vue'
-import KBNeedsService from './KBNeedsService.vue'
 import KBIcon from './KBIcon.vue'
 import KBShare from './KBShare.vue'
 import KBExploreCard from './KBExploreCard.vue'
@@ -18,8 +17,8 @@ import KBExplorePanel from './KBExplorePanel.vue'
 import KBExploreTrail from './KBExploreTrail.vue'
 import { ref, shallowRef, triggerRef, computed, watch, nextTick } from 'vue'
 import { useData } from 'vitepress'
-import { can, getJSON, post, onLive } from './kbApi'
-import { exploreHref, kbPage } from './kbLinks'
+import { can, getJSON, post, onLive, mode, siteJSON } from './kbApi'
+import { exploreHref, kbPage, pageSlug } from './kbLinks'
 import { loadMarkdown, escapeText, type Render } from './kbMarkdown'
 import { BRAND, NEAREST, CLUSTER_COLOURS, DIMMED, KIND_COLOURS, LINK_COLOURS, NODE_KINDS, TRAIL, WHOSE, WHOSE_COLOURS, kindName, mix, own,
          provideSettings, useExploreSettings, whose, READING, SCALES, SIZES, ramp, ranks, reading,
@@ -40,6 +39,21 @@ const fly = ref(false)
 watch(abstracts, v => { if (data.value && data.value.abstracts !== v) load() })
 
 const data = shallowRef<Graph | null>(null)
+// A static copy of the site, with no service: the map as the site was built with it, and each document's
+// card and nearest from its own file (see `write_explore_site!` in src/explore.jl). Mapping a subset,
+// search by meaning and judging pairs need the service.
+const offline = computed(() => mode.value === 'static')
+const docFiles = new Map<string, Promise<any>>()
+function docFile(id: string): Promise<any> {
+  let f = docFiles.get(id)
+  if (!f) {
+    f = siteJSON(`/kb-data/explore/docs/${pageSlug(id)}.json`).catch(e => { docFiles.delete(id); throw e })
+    docFiles.set(id, f)
+  }
+  return f
+}
+// A page as the site's files name it (`papers/2401-00001`), as an address; others (arXiv's) as they are.
+const sitePage = (page: string) => (!page || /^https?:/.test(page) ? page : kbPage(page))
 const selected = ref<Node | null>(null)
 // What the card says of the document selected, asked for once each (see /api/graph/node).
 const detail = ref<Detail | null>(null)
@@ -50,7 +64,7 @@ watch(selected, async n => {
   detail.value = details.get(n.id) ?? null
   if (detail.value) return
   try {
-    const d: Detail = await getJSON(`/api/graph/node?id=${encodeURIComponent(n.id)}`)
+    const d: Detail = offline.value ? await docFile(n.id) : await getJSON(`/api/graph/node?id=${encodeURIComponent(n.id)}`)
     details.set(n.id, d)
     if (selected.value?.id === n.id) detail.value = d
   } catch { /* the card stays as the map has it */ }
@@ -153,7 +167,8 @@ async function load() {
                                   ...(abstracts.value ? { abstracts: '1' } : {}),
                                   ...(subset.value ? { set: subset.value, n: String(setSize.value) } : {}) })
   try {
-    const g: Graph = await getJSON(`/api/graph?${q}`)
+    const g: Graph = offline.value ? await siteJSON(`/kb-data/explore/${abstracts.value ? 'all' : 'read'}.json`) : await getJSON(`/api/graph?${q}`)
+    if (offline.value) for (const n of g.nodes) n.page = sitePage(n.page)
     data.value = g
     building.value = g.job ? (g.set ? `Mapping ${g.set.count.toLocaleString()} documents…` : 'Updating the map…') : ''
     buildShare.value = null
@@ -200,7 +215,7 @@ function mapSet(spec: string, center = '') {
 const leaveSet = () => mapSet('', selected.value?.id ?? '')
 const mapDrift = () => mapSet('docs:' + driftTrail.value.map(t => t.node.id).join(','))
 function fromAddress() {
-  subset.value = new URLSearchParams(location.search).get('set') ?? ''
+  subset.value = offline.value ? '' : new URLSearchParams(location.search).get('set') ?? ''
   load()
 }
 // The projects whose libraries can be mapped, asked for once Show opens.
@@ -270,7 +285,9 @@ function askDeep(id: string): Promise<Near[]> {
   if (!asked) {
     const q = new URLSearchParams({ id, ...(g.abstracts ? { abstracts: '1' } : {}),
                                     ...(subset.value ? { set: subset.value, n: String(setSize.value) } : {}) })
-    asked = getJSON(`/api/graph/near?${q}`).then((got: [string, number][]) => {
+    const ask = offline.value ? docFile(id).then(d => d.near?.[g.abstracts ? 'all' : 'read'] ?? [])
+                              : getJSON(`/api/graph/near?${q}`)
+    asked = ask.then((got: [string, number][]) => {
       const linked = new Set((linksOf.value.get(id) ?? []).map(l => l.node.id))
       deepKept.set(id, got.length)
       const list = got.flatMap(([b, s]) => { const node = byId.value.get(b); return node ? [{ node, similarity: s, linked: linked.has(b) }] : [] })
@@ -1240,7 +1257,7 @@ onLive(() => {
   if (bar.value) watcher.observe(bar.value)
   measure()
   return () => watcher.disconnect()
-})
+}, true)
 onLive(() => {
   const hold = () => camera.stop()
   // Taking hold of the view stops a move under way: heard before the graph's own zoom, which keeps the
@@ -1257,7 +1274,7 @@ onLive(() => {
     box.value?.removeEventListener('pointerdown', pressed); box.value?.removeEventListener('pointerup', released)
     camera.stop()
   }
-})
+}, true)
 // For scripted tours and browser tests, read only: where a document is on screen (and whether it is in
 // the part the card and panel leave open), its nearest by meaning, and whether the map has settled.
 function screenOf(id: string) {
@@ -1290,10 +1307,10 @@ onLive(() => {
     view: () => drawnView,
   }
   return () => { delete w.__kbExplore }
-})
+}, true)
 onLive(() => {
   document.documentElement.classList.add('kbx-takeover')
-  subset.value = new URLSearchParams(location.search).get('set') ?? ''
+  subset.value = offline.value ? '' : new URLSearchParams(location.search).get('set') ?? ''
   load()
   addEventListener('popstate', fromAddress)
   addEventListener('resize', resize)
@@ -1311,7 +1328,7 @@ onLive(() => {
     document.removeEventListener('fullscreenchange', onFullScreen)
     clearTimeout(jobTimer); stopDrift(); graph?._destructor?.()
   }
-})
+}, true)
 
 // ── Travelling ─────────────────────────────────────────────────────────────────────────────────────
 
@@ -1449,7 +1466,7 @@ function keepSelected(move = true, zoomIn = false) {
   restyle()
   return true
 }
-const open = (n: Node) => window.open(n.page, '_blank', 'noopener')
+const open = (n: Node) => { if (n.page) window.open(n.page, '_blank', 'noopener') }
 
 // Searching: Zemi's search, its hits lit where they lie; Enter goes to the best, Tab to the next.
 const query = ref('')
@@ -1461,7 +1478,7 @@ watch(query, q => {
   if (!q.trim()) { hits.value = new Map(); order.value = []; return }
   searchTimer = setTimeout(async () => {
     try {
-      const got = await getJSON(`/api/search?q=${encodeURIComponent(q)}&limit=25`)
+      const got = offline.value ? titleSearch(q) : await getJSON(`/api/search?q=${encodeURIComponent(q)}&limit=25`)
       const found = (got.hits ?? []).filter((h: any) => byId.value.has(h.id))
       const top = found[0]?.score || 1
       hits.value = new Map(found.map((h: any) => [h.id, Math.max(0.25, h.score / top)]))
@@ -1475,6 +1492,17 @@ watch(query, q => {
     } catch { /* left as it was */ }
   }, 350)
 })
+// On a static copy, the documents whose titles have the most of the search's words, as Zemi's search answers.
+function titleSearch(q: string) {
+  const words = q.toLowerCase().split(/\W+/).filter(w => w.length > 1)
+  if (!words.length) return { hits: [] }
+  const hits = (data.value?.nodes ?? []).flatMap(n => {
+    const t = n.title.toLowerCase()
+    const score = words.filter(w => t.includes(w)).length / words.length
+    return score > 0 ? [{ id: n.id, score }] : []
+  })
+  return { hits: hits.sort((a, b) => b.score - a.score).slice(0, 25) }
+}
 // A search's best matches, listed while none is selected.
 const topHits = computed(() => order.value.slice(0, 8).map(id => ({ node: byId.value.get(id)!, strength: hits.value.get(id) ?? 0 }))
                                           .filter(h => h.node))
@@ -1590,7 +1618,8 @@ async function copyView(n: Node) {
 }
 async function copyCitation(n: Node) {
   try {
-    const c = await getJSON(`/api/cite/${encodeURIComponent(n.id)}`)
+    const c = offline.value ? await docFile(n.id) : await getJSON(`/api/cite/${encodeURIComponent(n.id)}`)
+    if (!c.cite) throw new Error('no citation for it')
     await navigator.clipboard.writeText(c.cite)
     said.value = `Copied ${c.cite}`
   } catch (e: any) { said.value = `Not copied: ${e.message ?? e}` }
@@ -1622,7 +1651,7 @@ const pairKey = (p: Pair) => `${p.a.id},${p.b.id}`
 let sharedTimer: ReturnType<typeof setTimeout> | undefined
 watch([pairs, showPairs], () => {
   clearTimeout(sharedTimer)
-  if (!showPairs.value) return
+  if (!showPairs.value || offline.value) return
   const todo = pairs.value.filter(p => !shared.value.has(pairKey(p)))
   if (!todo.length) return
   sharedTimer = setTimeout(async () => {
@@ -1657,7 +1686,8 @@ const linkedSelected = computed(() => linksOf.value.get(selected.value?.id ?? ''
 </script>
 
 <template>
-  <KBNeedsService>
+  <p v-if="mode === 'checking'" class="kb-dim">Connecting…</p>
+  <template v-else>
     <div ref="frame" class="kbx" :class="{ dark: isDark, full }" :style="{ '--kbx-top': barBottom + 'px' }">
       <div ref="box" class="kbx-canvas"></div>
       <div ref="titleEl" class="kbx-callout" aria-hidden="true"><KBTitle v-if="selected" :text="selected.title" /></div>
@@ -1681,7 +1711,7 @@ const linkedSelected = computed(() => linksOf.value.get(selected.value?.id ?? ''
       <div ref="bar" class="kbx-bar">
         <KBExploreCrumbs v-if="subset" v-model:size="setSize" :set="data?.set" @leave="leaveSet" @map="mapSet" @resize="load()" />
         <input v-model="query" type="search" class="kb-field kbx-search" placeholder="Search the map… (Enter to go, Tab for the next)" />
-        <button v-if="query.trim() && order.length" class="kbx-btn" title="Lay out the documents this search finds as a map of their own"
+        <button v-if="query.trim() && order.length && !offline" class="kbx-btn" title="Lay out the documents this search finds as a map of their own"
                 @click="mapSet('q:' + query.trim())">Map these</button>
         <div class="kbx-seg" role="group" aria-label="View">
           <button :class="{ on: view === '2d' }" @click="view = '2d'">Map</button>
@@ -1711,7 +1741,7 @@ const linkedSelected = computed(() => linksOf.value.get(selected.value?.id ?? ''
       <KBExplorePanel v-if="panelOpen" :legend="legend" :lit-row="litRow" :subset="subset" :projects="projectList" :flying="fly"
                       :least="data?.least ?? 0" :scale-at="scaleAt" :here-row="selected ? legendKey(selected) : null"
                       :layouts="{ umap: !!data?.nodes.some(n => n.ux), pacmap: !!data?.nodes.some(n => n.px) }"
-                      @go-to-row="goToRow" @map="mapSet" />
+                      :can-map="!offline" @go-to-row="goToRow" @map="mapSet" />
 
       <div v-if="building" class="kbx-building" role="status">
         <div class="kbx-building-card">
@@ -1730,14 +1760,14 @@ const linkedSelected = computed(() => linksOf.value.get(selected.value?.id ?? ''
 
 
       <KBExploreHits v-if="!selected && query.trim() && topHits.length" :query="query.trim()" :hits="topHits" :total="order.length"
-                     :can-map="!subset" @go="go" @map="mapSet('q:' + query.trim())" />
-      <KBExploreTrail v-if="driftTrail.length > 1" :steps="driftTrail" :here="selected?.id" :can-map="!subset.startsWith('docs:')"
+                     :can-map="!subset && !offline" @go="go" @map="mapSet('q:' + query.trim())" />
+      <KBExploreTrail v-if="driftTrail.length > 1" :steps="driftTrail" :here="selected?.id" :can-map="!subset.startsWith('docs:') && !offline"
                       @clear="driftTrail = []" @go="go" @copy="copyTrail" @map="mapDrift" />
 
       <KBExplorePairs v-if="showPairs" :pairs="pairs" :shared="shared" :has-selection="!!selected" :own-floor="OWN_FLOOR"
                       @close="showPairs = false" @go="go" @go-pair="goPair" @judge="judge" @evidence="addEvidence" @cite="copyCitation" />
     </div>
-  </KBNeedsService>
+  </template>
 </template>
 
 <style src="./kbExplore.css"></style>

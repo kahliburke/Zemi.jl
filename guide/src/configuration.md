@@ -176,6 +176,9 @@ progress over the map. Too few documents to lay out are said to be so.
 A paper's or record's page shows its neighbourhood in a small map, with **Explore from here**. The
 map is made with the landscape in a sync, and when the page is opened after documents changed.
 
+A static copy of the site draws the map it was built with, of the documents open to anyone. Its
+search matches titles, and mapping a cluster or a search by itself needs the service.
+
 ### Explore authors and co-publications
 
 Choose **Explore authors** on the document map, or follow an author from a paper. From their

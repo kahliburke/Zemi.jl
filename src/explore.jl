@@ -972,6 +972,46 @@ function explore_node(kb::KB, caller::Caller, id::AbstractString)
                             "read" => Bool(r.read), "page" => explore_page(kb.config, id, r.metadata_at))
 end
 
+"""
+    write_explore_site!(kb, public; write) -> Int
+
+The explore page as a static copy of the site draws it, with no service to ask, as one not signed in
+sees it: the map of the documents read in full and of every document (`kb-data/explore/read.json` and
+`all.json`, see [`explore_graph`](@ref)), and each document's card with its nearest by meaning on each
+map and how it is cited (`kb-data/explore/docs/<slug>.json`, see [`explore_node`](@ref)). A document's `page` is its page's
+path on the site, empty for a kind the site has no pages of. Nothing while no map was made. Returns how
+many cards were written.
+"""
+function write_explore_site!(kb::KB, public::AbstractString; write = write_if_changed)
+    m = read_explore(kb.config)
+    m === nothing && return 0
+    dir = joinpath(public, "kb-data", "explore")
+    hidden = unfound_documents(kb, ANONYMOUS)
+    page(id, p) = startswith(p, "https://arxiv.org/") ? p : something(document_kind(id), PAPER).site ? document_page(id) : ""
+    kinds = ("paper", "record", "code", "resource", "finding", "task")
+    ids = Set{String}()
+    for v in EXPLORE_VIEWS
+        g = explore_graph(kb, ANONYMOUS; abstracts = v == "all", kinds)
+        for n in g["nodes"]
+            n["page"] = page(n["id"], n["page"])
+            push!(ids, n["id"])
+        end
+        write(joinpath(dir, "$v.json"), JSON.json(g))
+    end
+    views = get(m, "views", Dict())
+    cards = 0
+    for id in ids
+        card = try explore_node(kb, ANONYMOUS, id) catch; continue end
+        card["page"] = page(id, card["page"])
+        card["cite"] = try cite_json(kb, id)["cite"] catch; "" end
+        card["near"] = Dict(v => [p for p in get(get(get(views[v], "docs", Dict()), id, Dict()), "nd", ()) if !(String(p[1]) in hidden)]
+                            for v in EXPLORE_VIEWS if haskey(views, v))
+        write(joinpath(dir, "docs", page_slug(id) * ".json"), JSON.json(card))
+        cards += 1
+    end
+    return cards
+end
+
 "The opening of record `id`'s text, its figures left out, for a card: at most `most` characters."
 function record_excerpt(kb::KB, id::AbstractString; most::Integer = 1200)
     doc = try record_document(kb, id) catch; return "" end

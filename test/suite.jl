@@ -3275,6 +3275,19 @@ end
     c6 = JSON.parse(String(card("2401.00006").body))
     @test c6["title"] == "Later work" && c6["abstract"] == "Later." && c6["authors"] == ["Bo Bard"] && c6["published"] == "2024-01-02"
     @test card(mine).status == 200 && card(mine, bea).status == 404 && card("2401.09999").status == 404
+    # A static copy's map, as one not signed in sees it: no one's private note, no finding; a card for each
+    # document, with its nearest on each map and its page's path on the site.
+    public = mktempdir()
+    static(f) = JSON.parsefile(joinpath(public, "kb-data", "explore", f))
+    cards = K.write_explore_site!(kb, public)
+    sa = static("all.json")
+    @test ids(sa) == Set(["2401.00001", "2401.00002", "2401.00005", "2401.00006", rec]) && cards == length(ids(sa))
+    @test issubset(ids(static("read.json")), ids(sa)) && !isfile(joinpath(public, "kb-data", "explore", "docs", K.page_slug(mine) * ".json"))
+    s2 = static("docs/2401-00002.json")
+    @test s2["abstract"] == "Surveys, fast." && s2["page"] == "papers/2401-00002" && startswith(s2["cite"], "[@")
+    @test s2["near"]["all"] == [["2401.00001", 0.9], ["2401.00005", 0.5]] && isempty(s2["near"]["read"])
+    @test static("docs/2401-00006.json")["page"] == "https://arxiv.org/abs/2401.00006"
+    @test only(n for n in sa["nodes"] if n["id"] == "2401.00001")["page"] == "papers/2401-00001"
     # Through the API, which starts reading the links behind; the map is made only where Qdrant
     # answers (here none: nothing more to do once the links are read).
     @test K.links_behind(kb) && !K.can_map(kb)
