@@ -3525,6 +3525,34 @@ end
     close(kb)
 end
 
+@zset "a hosted project's page lists the notebooks its hub keeps, each opened through the hub's sign-in" begin
+    hub = K.HTTP.serve!("127.0.0.1", 0) do r
+        r.target == "/api/hosted/notebooks" || return K.HTTP.Response(404)
+        K.HTTP.Response(200, K.JSON.json(Dict("hosted" => true, "notebooks" => [
+            Dict("name" => "survey.jl", "title" => "Reef survey", "changed" => 1.7e9, "people" => ["Ada"], "open" => "survey"),
+            Dict("name" => "tide gauges.jl", "title" => "", "changed" => 1.6e9, "people" => String[], "open" => "")])))
+    end
+    try
+        sh = shared_config(sign_up = :open, default_role = "Reader")
+        slate = K.SlateConfig(; host = "{project}.slate.kb.example.org", projects = ["RF", "OT"],
+                              hubs = Dict("RF" => "http://127.0.0.1:$(K.HTTP.port(hub))"), secret = "s3cret")
+        kb = open_kb(temp_config(; shared = sh, layers = Layer[], slate))
+        base = kb.config.shared.base_url
+        r = K.hosted_project_notebooks(kb, "rf")
+        @test r.hosted && isempty(r.error) && [n.title for n in r.notebooks] == ["Reef survey", ""] && first(r.notebooks).people == ["Ada"]
+        @test first(r.notebooks).open == base * "/hosted/enter?to=" * K.HTTP.escapeuri("https://rf.slate.kb.example.org/hosted/open?name=survey.jl")
+        @test last(r.notebooks).open == base * "/hosted/enter?to=" * K.HTTP.escapeuri("https://rf.slate.kb.example.org/hosted/open?name=tide%20gauges.jl")
+        @test r.new == base * "/hosted/enter?to=" * K.HTTP.escapeuri("https://rf.slate.kb.example.org/#new")
+        # A hosted project whose hub has no address here, and a project that is not hosted.
+        o = K.hosted_project_notebooks(kb, "OT")
+        @test o.hosted && isempty(o.notebooks) && !isempty(o.error)
+        @test !K.hosted_project_notebooks(kb, "XX").hosted
+        close(kb)
+    finally
+        close(hub)
+    end
+end
+
 @zset "the [slate] section of the config" begin
     @test !K.slate_hosted(K.slate_config(Dict{String,Any}()))
     s = K.slate_config(Dict{String,Any}("shared" => true, "hosted" => Dict{String,Any}("host" => "{project}.Slate.example.org",

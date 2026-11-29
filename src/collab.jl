@@ -424,6 +424,11 @@ route!("POST", "/api/projects/:key/collab/members"; need = "tasks.edit", project
     set_room_members!(c.kb, c.caller, c[:key], String(get(b, "document", "")), ms)
 end
 
+# The notebooks a hosted project's hub keeps, for its page (hosted_slate.jl).
+route!("GET", "/api/projects/:key/collab/notebooks"; need = "tasks.edit", project = CONTRIBUTE) do c
+    hosted_project_notebooks(c.kb, c[:key])
+end
+
 route!("GET", "/api/projects/:key/collab"; need = "tasks.view", project = VIEW) do c
     (; rooms = collab_rooms(c[:key]))
 end

@@ -105,6 +105,33 @@ function hosted_access_ended(kb::KB, ended)
 end
 
 """
+    hosted_project_notebooks(kb, project) -> NamedTuple
+
+The notebooks `project`'s hosted hub keeps, as its front page lists them, for the project's page:
+`(; hosted, notebooks, new, error)`, each notebook `(; name, title, changed, people, open)`, `open`
+the address that signs its viewer in at the hub and opens it there, and `new` where a new one is
+made. The hub is asked at its address on this machine (`[slate.hosted] hubs`).
+"""
+function hosted_project_notebooks(kb::KB, project::AbstractString)
+    s, p = hosted_slate(kb), uppercase(strip(project))
+    (s === nothing || !(p in s.projects)) && return (; hosted = false, notebooks = Any[], new = "", error = "")
+    enter(path) = kb.config.shared.base_url * "/hosted/enter?to=" * HTTP.escapeuri("https://$(slate_host(s, p))$path")
+    hub = get(s.hubs, p, "")
+    isempty(hub) && return (; hosted = true, notebooks = Any[], new = enter("/#new"), error = "Its hub's address on this machine is not configured")
+    r = try
+        HTTP.get(hub * "/api/hosted/notebooks", ["Accept" => "application/json"]; request_timeout = 10, retry = false, status_exception = false)
+    catch
+        nothing
+    end
+    (r === nothing || r.status != 200) && return (; hosted = true, notebooks = Any[], new = enter("/#new"), error = "Its hub did not answer")
+    list = get(try JSON.parse(String(r.body)) catch; Dict() end, "notebooks", Any[])
+    nbs = [(; name = String(n["name"]), title = String(get(n, "title", "")), changed = Float64(get(n, "changed", 0)),
+              people = String.(get(n, "people", String[])), open = enter("/hosted/open?name=" * HTTP.escapeuri(String(n["name"]))))
+           for n in list if n isa AbstractDict && haskey(n, "name")]
+    return (; hosted = true, notebooks = nbs, new = enter("/#new"), error = "")
+end
+
+"""
     hosted_tls_response(kb, params) -> HTTP.Response
 
 `/.zemi/tls?domain=<host>`, the web server's question before it gets a certificate for a host on demand:

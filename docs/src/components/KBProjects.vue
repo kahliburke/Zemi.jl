@@ -6,6 +6,7 @@
 -->
 <script setup lang="ts">
 import KBWorkingStrip from './KBWorkingStrip.vue'
+import KBProjectNotebooks from './KBProjectNotebooks.vue'
 import KBNeedsService from './KBNeedsService.vue'
 import { ref, shallowRef, computed, onMounted, onBeforeUnmount, watch, nextTick } from 'vue'
 import { api, getJSON, post, can, me, shared, latest, isStale, onLive, uploadMedia } from './kbApi'
@@ -1492,6 +1493,7 @@ function keepRecordsOpen(open: boolean) {
       </div>
 
       <KBWorkingStrip v-if="board" :project="board.project.key" />
+      <KBProjectNotebooks v-if="board" :project="board.project.key" />
       <section v-if="board && focus" class="kbp-focus" aria-label="What waits on you in the project">
         <div v-if="board.project.description" class="kbp-focus-about">
           <div class="kbp-context-head"><span class="kbp-waiting-label">About {{ board.project.key }}</span>
