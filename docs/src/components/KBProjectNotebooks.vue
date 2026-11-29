@@ -1,6 +1,7 @@
 <!--
   A hosted project's notebooks, on its board: the ones its hub keeps (hosted_slate.jl), newest first,
-  each with who has it open, opened through the hub's sign-in; and a new one made there.
+  each with who has it open, opened through the hub's sign-in; and a new one made there. A hub the
+  knowledge base runs may be asleep: opening a notebook starts it.
 -->
 <script setup lang="ts">
 import { ref, watch } from 'vue'
@@ -10,6 +11,7 @@ import { clock } from './kbFormat'
 type Notebook = { name: string; title: string; changed: number; people: string[]; open: string }
 const props = defineProps<{ project: string }>()
 const hosted = ref(false)
+const asleep = ref(false)
 const notebooks = ref<Notebook[]>([])
 const fresh = ref('')
 const error = ref('')
@@ -17,7 +19,7 @@ const error = ref('')
 async function load() {
   try {
     const r = await getJSON(`/api/projects/${encodeURIComponent(props.project)}/collab/notebooks`)
-    hosted.value = r.hosted; notebooks.value = r.notebooks; fresh.value = r.new; error.value = r.error
+    hosted.value = r.hosted; asleep.value = !!r.asleep; notebooks.value = r.notebooks; fresh.value = r.new; error.value = r.error
   } catch { hosted.value = false }
 }
 onLive(async () => { await load(); return every(30_000, load) })
@@ -29,7 +31,7 @@ const when = (t: number) => clock(new Date(t * 1000).toISOString())
   <section v-if="hosted" class="kbpn" aria-label="The project's notebooks">
     <header class="kbpn-head">
       <h3 class="kbpn-title">Notebooks</h3>
-      <span class="kb-dim kbpn-sub">on the project's hub</span>
+      <span class="kb-dim kbpn-sub">on the project's hub<template v-if="asleep">, asleep: opening one starts it</template></span>
       <a v-if="fresh" class="kb-primary kbpn-new" :href="fresh" target="_blank" rel="noopener">New notebook</a>
     </header>
     <p v-if="error" class="kb-dim">{{ error }}</p>

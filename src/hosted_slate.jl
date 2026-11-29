@@ -114,27 +114,41 @@ end
     hosted_project_notebooks(kb, project) -> NamedTuple
 
 The notebooks `project`'s hosted hub keeps, as its front page lists them, for the project's page:
-`(; hosted, notebooks, new, error)`, each notebook `(; name, title, changed, people, open)`, `open`
-the address that signs its viewer in at the hub and opens it there, and `new` where a new one is
-made. The hub is asked at its address on this machine (`[slate.hosted] hubs`).
+`(; hosted, asleep, notebooks, new, error)`, each notebook `(; name, title, changed, people, open)`,
+`open` the address that signs its viewer in at the hub and opens it there, and `new` where a new one
+is made. The hub is asked at its address on this machine (`[slate.hosted] hubs`). A hub the knowledge
+base runs may be `asleep`, its container stopped: its notebooks are then read from its box, and
+opening one starts it.
 """
 function hosted_project_notebooks(kb::KB, project::AbstractString)
     s, p = hosted_slate(kb), uppercase(strip(project))
-    (s === nothing || !(p in s.projects)) && return (; hosted = false, notebooks = Any[], new = "", error = "")
+    (s === nothing || !(p in s.projects)) && return (; hosted = false, asleep = false, notebooks = Any[], new = "", error = "")
     enter(path) = kb.config.shared.base_url * "/hosted/enter?to=" * HTTP.escapeuri("https://$(slate_host(s, p))$path")
-    hub = get(s.hubs, p, "")
-    isempty(hub) && return (; hosted = true, notebooks = Any[], new = enter("/#new"), error = "Its hub's address on this machine is not configured")
-    r = try
-        HTTP.get(hub * "/api/hosted/notebooks", ["Accept" => "application/json"]; request_timeout = 10, retry = false, status_exception = false)
-    catch
-        nothing
+    entry(n, title, changed, people) = (; name = String(n), title = String(title), changed = Float64(changed), people = String.(people),
+                                         open = enter("/hosted/open?name=" * HTTP.escapeuri(String(n))))
+    isempty(get(s.hubs, p, "")) &&
+        return (; hosted = true, asleep = false, notebooks = Any[], new = enter("/#new"), error = "Its hub's address on this machine is not configured")
+    a = hub_answer(s, p)
+    if a === nothing
+        s.containers === nothing &&
+            return (; hosted = true, asleep = false, notebooks = Any[], new = enter("/#new"), error = "Its hub did not answer")
+        dir = joinpath(hub_box(s.containers, p), "notebooks", p)
+        files = isdir(dir) ? filter(f -> endswith(f, ".jl") && isfile(joinpath(dir, f)), readdir(dir)) : String[]
+        nbs = sort!([entry(f, _notebook_heading(joinpath(dir, f)), mtime(joinpath(dir, f)), String[]) for f in files]; by = n -> -n.changed)
+        return (; hosted = true, asleep = true, notebooks = nbs, new = enter("/#new"), error = "")
     end
-    (r === nothing || r.status != 200) && return (; hosted = true, notebooks = Any[], new = enter("/#new"), error = "Its hub did not answer")
-    list = get(try JSON.parse(String(r.body)) catch; Dict() end, "notebooks", Any[])
-    nbs = [(; name = String(n["name"]), title = String(get(n, "title", "")), changed = Float64(get(n, "changed", 0)),
-              people = String.(get(n, "people", String[])), open = enter("/hosted/open?name=" * HTTP.escapeuri(String(n["name"]))))
-           for n in list if n isa AbstractDict && haskey(n, "name")]
-    return (; hosted = true, notebooks = nbs, new = enter("/#new"), error = "")
+    nbs = [entry(n["name"], get(n, "title", ""), get(n, "changed", 0), get(n, "people", String[]))
+           for n in get(a, "notebooks", Any[]) if n isa AbstractDict && haskey(n, "name")]
+    return (; hosted = true, asleep = false, notebooks = nbs, new = enter("/#new"), error = "")
+end
+
+# A notebook file's first Markdown heading, its title as the hub would show it; "" without one.
+function _notebook_heading(path::AbstractString)
+    for line in eachline(path)
+        m = match(r"^#\s+(\S.*)$", line)
+        m === nothing || return strip(m.captures[1])
+    end
+    return ""
 end
 
 """
@@ -167,6 +181,11 @@ function hosted_enter_response(kb::KB, req::HTTP.Request, params)
     startswith(path, "//") && (path = "/")
     project_access(kb, caller, project) >= CONTRIBUTE ||
         return HTTP.Response(403, ["Content-Type" => "text/plain; charset=utf-8"], "These notebooks are $(project)'s: you are not one of its contributors.")
+    # A hub the knowledge base runs, asleep: it is started, and the person waits here until it answers.
+    if s.containers !== nothing && hub_answer(s, project) === nothing
+        start_hub!(kb, project)
+        return hosted_starting_page(project)
+    end
     code = bytes2hex(rand(SECRET_RNG, UInt8, 24))
     lock(HOSTED_LOCK) do
         filter!(((_, c),) -> c.expires > time(), HOSTED_CODES)
@@ -253,6 +272,7 @@ function hosted_response(kb::KB, req::HTTP.Request, parts, params)
                 HTTP.Response(401, ["Content-Type" => "text/plain; charset=utf-8"], "Sign in at $base first.") :
                 HTTP.Response(403, ["Content-Type" => "text/plain; charset=utf-8"], "You are not one of $(project)'s contributors.")
         end
+        hub_active!(project)
         return HTTP.Response(200, ["X-Zemi-User" => string(caller.user_id), "X-Zemi-Name" => caller_name(caller),
                                    "X-Zemi-Project" => project])
     elseif parts == [".zemi", "ticket"] && req.method == "POST"

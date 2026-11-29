@@ -3574,4 +3574,99 @@ end
     @test bad(K.SlateConfig(; host = "{project}.slate.example.org", projects = ["WT"], secret = "x", hubs = Dict("XX" => "http://a")))
     @test !bad(K.SlateConfig(; host = "{project}.slate.example.org", projects = ["WT", "POK"], secret = "x",
                              hubs = Dict("WT" => "http://127.0.0.1:8795")))
+    # The knowledge base running the hubs: folders on this machine, a name per project, and a local port each.
+    c = K.slate_config(Dict{String,Any}("hosted" => Dict{String,Any}("host" => "{project}.slate.example.org", "projects" => ["WT"],
+        "hubs" => Dict("WT" => "http://127.0.0.1:8795"), "secret" => "x",
+        "containers" => Dict{String,Any}("boxes" => "/srv/boxes", "kaimon" => "/srv/Kaimon", "slate" => "/srv/KaimonSlate.jl",
+                                         "memory" => "4G", "cpus" => 2, "idle_minutes" => 15))))
+    @test c.containers.boxes == "/srv/boxes" && c.containers.memory == "4g" && c.containers.cpus == 2.0 && c.containers.idle_minutes == 15.0
+    @test K.hub_port(c, "WT") == 8795 && !bad(c)
+    hosted(; hubs = Dict("WT" => "http://127.0.0.1:8795"), kw...) = K.SlateConfig(; host = "{project}.slate.example.org", projects = ["WT"],
+        secret = "x", hubs, containers = K.HubContainers(; boxes = "/srv/boxes", kaimon = "/srv/k", slate = "/srv/s", kw...))
+    @test !bad(hosted())
+    @test bad(hosted(; boxes = "boxes"))                                   # a relative folder
+    @test bad(hosted(; name = "slate-hub"))                                # one name for every project
+    @test bad(hosted(; hubs = Dict("WT" => "http://10.0.0.5:8795")))       # a hub it runs listens on this machine
+    @test bad(hosted(; hubs = Dict{String,String}()))
+end
+
+@zset "the knowledge base runs hosted hubs in containers, started on demand and stopped when idle" begin
+    boxes = mktempdir()
+    hc = K.HubContainers(; boxes, kaimon = "/srv/Kaimon", slate = "/srv/KaimonSlate.jl", uid = Int(stat(boxes).uid), idle_minutes = 30)
+    slate = K.SlateConfig(; host = "{project}.slate.kb.example.org", projects = ["RF"], hubs = Dict("RF" => "http://127.0.0.1:8795"),
+                          secret = "s3cret", containers = hc)
+    box = joinpath(boxes, "rf")
+    # The container: limited, its project's box and the sources read-only, its port on this machine alone,
+    # and the hub's secret in a file rather than on the command line.
+    a = K.hub_docker_args(slate, "RF", :hub)
+    @test a[1] == "-d" && "127.0.0.1:8795:8795" in a && "--read-only" in a && "no-new-privileges" in a && "--cap-drop" in a
+    @test "/srv/Kaimon:/src/Kaimon:ro" in a && "$box/notebooks:/notebooks" in a && "$(K.HUB_SCRIPTS):/scripts:ro" in a
+    @test "HUB_PROJECT=RF" in a && "KAIMONSLATE_HOSTED_CHECK=https://rf.slate.kb.example.org/.zemi/check" in a
+    @test !any(x -> occursin(K.slate_hub_secret(slate, "RF"), x), a) && joinpath(box, "hub-secret.env") in a
+    u = K.hub_docker_args(slate, "RF", :setup)
+    @test u[1] == "--rm" && last(u) == "/scripts/setup.jl" && !any(x -> occursin(":8795", x), u)
+    # A stand-in for Docker and the hub.
+    calls, status, up = Vector{String}[], Ref(""), Ref(false)
+    people, busy = Ref(String[]), Ref(false)
+    ok = (; ok = true, out = "", err = "")
+    K.DOCKER[] = function (args)
+        push!(calls, args)
+        args[1] == "inspect" && return (; ok = !isempty(status[]), out = status[] * "\n", err = "")
+        if args[1] == "run" && "/scripts/setup.jl" in args
+            write(joinpath(box, "env", "Manifest.toml"), "")
+        elseif args[1] == "run" || args[1] == "start"
+            status[] = "running"; up[] = true
+        elseif args[1] == "stop"
+            status[] = "exited"; up[] = false
+        end
+        return ok
+    end
+    K.HUB_ANSWERS[] = address -> up[] ? Dict{String,Any}("notebooks" => [Dict{String,Any}("name" => "survey.jl", "people" => people[])],
+                                                           "busy" => busy[]) : nothing
+    sh = shared_config(sign_up = :open, default_role = "Reader")
+    kb = open_kb(temp_config(; shared = sh, layers = Layer[], slate))
+    try
+        K.ensure_roles!(kb)
+        ada = K.sign_in!(kb, sh, "Campus", "ada@x.org"; email = "ada@x.org", verified = true)
+        K.set_roles!(kb, ada, ["Learner"])
+        K.create_project!(kb, "Reefs"; key = "RF", owner = ada, by = K.person("Ada"))
+        cookie = "kb_session=" * K.start_session!(kb, ada, sh)
+        req(target) = K.HTTP.Request("GET", target, ["Host" => "kb.example.org", "Cookie" => cookie], "")
+        go(r) = K.respond_service(kb, r; shared = true)
+        # Asleep, its notebooks are read from its box; entering starts it and waits.
+        mkpath(joinpath(box, "notebooks", "RF"))
+        write(joinpath(box, "notebooks", "RF", "survey.jl"), "#%% md id=intro\n@md\"\"\"\n# Reef survey\n\"\"\"\n")
+        nbs = K.hosted_project_notebooks(kb, "RF")
+        @test nbs.asleep && only(nbs.notebooks).title == "Reef survey" && isempty(only(nbs.notebooks).people)
+        r = go(req("/hosted/enter?to=" * K.HTTP.escapeuri("https://rf.slate.kb.example.org/hosted/open?name=survey.jl")))
+        @test r.status == 200 && occursin("Starting RF's notebooks", String(r.body))
+        @test timedwait(() -> K.hub_state("RF").state == :up, 10.0) == :ok
+        # The first time, its box is made, its environment built, then the container made.
+        @test isfile(joinpath(box, "env", "Manifest.toml")) && isdir(joinpath(box, "notebooks", "RF", "rooms"))
+        @test filemode(joinpath(box, "hub-secret.env")) & 0o077 == 0
+        @test read(joinpath(box, "hub-secret.env"), String) == "KAIMONSLATE_HOSTED_SECRET=$(K.slate_hub_secret(slate, "RF"))\n"
+        @test [c[1] for c in calls] == ["run", "inspect", "run"] && "/scripts/setup.jl" in calls[1] && calls[3][2] == "-d"
+        ready = K.JSON.parse(String(go(req("/hosted/ready?project=RF")).body))
+        @test ready["ready"] && ready["state"] == "up"
+        # Up, entering goes on to the hub.
+        @test go(req("/hosted/enter?to=" * K.HTTP.escapeuri("https://rf.slate.kb.example.org/"))).status == 302
+        # Idle: kept while used recently, a page is open, or a cell runs; stopped after idle_minutes.
+        later = time() + 31 * 60
+        @test isempty(K.stop_idle_hubs!(kb))
+        people[] = ["Ada"]
+        @test isempty(K.stop_idle_hubs!(kb; now = later))
+        people[] = String[]; busy[] = true
+        @test isempty(K.stop_idle_hubs!(kb; now = later))
+        busy[] = false
+        @test K.stop_idle_hubs!(kb; now = later + 31 * 60) == ["RF"] && K.hub_state("RF").state == :stopped && last(calls)[1] == "stop"
+        # Started again, the container it has is started, and its environment is not built again.
+        empty!(calls)
+        wait(K.start_hub!(kb, "RF"))
+        @test [c[1] for c in calls] == ["inspect", "start"] && K.hub_state("RF").state == :up
+    finally
+        K.DOCKER[] = K._docker_cli
+        K.HUB_ANSWERS[] = K._hub_answers_http
+        lock(() -> (empty!(K.HUB_STATES); empty!(K.HUB_ACTIVE)), K.HUB_LOCK)
+        close(kb)
+    end
 end

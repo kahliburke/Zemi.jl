@@ -588,6 +588,31 @@ end
 const DEFAULT_QDRANT = "http://localhost:6333"
 
 """
+    HubContainers
+
+`[slate.hosted.containers]`: the knowledge base runs each hosted project's hub in a Docker container
+of its own (see hosted_containers.jl). It starts the container when one of the project's members
+opens its notebooks, and stops it once no one has had a page of it open, and nothing has run in it,
+for `idle_minutes`. `boxes` holds each project's environment, package depot, home and notebooks, in
+`<boxes>/<project>`; `kaimon` and `slate` are the Kaimon and Kaimon Slate sources the hub runs,
+mounted read-only. `name` names the containers, with `{project}` in it. Each container runs `image`
+as `uid`, with at most `memory`, `cpus` and `pids`, and listens on the port of its project's address
+in `hubs`, on this machine alone.
+"""
+Base.@kwdef struct HubContainers
+    boxes::String = ""
+    kaimon::String = ""
+    slate::String = ""
+    image::String = "julia:1.13"
+    name::String = "zemi-slate-{project}"
+    memory::String = "6g"
+    cpus::Float64 = 6.0
+    pids::Int = 1024
+    uid::Int = 2101
+    idle_minutes::Float64 = 30.0
+end
+
+"""
     SlateConfig
 
 Slate notebooks in the knowledge base, `[slate]` in the config. `shared`: people write notebooks
@@ -599,7 +624,8 @@ their hosts with `{project}` in it, the project's key in lower case (`{project}.
 each project's notebooks have an origin of their own. `hubs` gives each project's hub its address on
 this machine (`{ WT = "http://127.0.0.1:8795" }`), where it is told whose access ended. `secret`
 (`file:<path>`, the file holding it) is the knowledge base's own: each project's hub is given a secret
-made from it for that project alone.
+made from it for that project alone. `[slate.hosted.containers]` has the knowledge base run the hubs
+itself ([`HubContainers`](@ref)); without it they are run some other way.
 """
 Base.@kwdef struct SlateConfig
     shared::Bool = false
@@ -607,6 +633,7 @@ Base.@kwdef struct SlateConfig
     projects::Vector{String} = String[]
     hubs::Dict{String,String} = Dict{String,String}()
     secret::String = ""
+    containers::Union{Nothing,HubContainers} = nothing
 end
 
 function slate_config(t::AbstractDict; path = expand_home)
@@ -615,7 +642,24 @@ function slate_config(t::AbstractDict; path = expand_home)
     return SlateConfig(; shared = Bool(get(t, "shared", false)), host = lowercase(strip(String(get(h, "host", "")))),
         projects = unique(String[uppercase(strip(String(p))) for p in get(h, "projects", String[])]),
         hubs = Dict{String,String}(uppercase(strip(String(k))) => rstrip(strip(String(v)), '/') for (k, v) in get(h, "hubs", Dict())),
-        secret = startswith(secret, "file:") ? "file:" * path(secret[6:end]) : secret)
+        secret = startswith(secret, "file:") ? "file:" * path(secret[6:end]) : secret,
+        containers = haskey(h, "containers") ? hub_containers_config(h["containers"]; path) : nothing)
+end
+
+function hub_containers_config(t::AbstractDict; path = expand_home)
+    d = HubContainers()
+    dir(k) = (v = strip(String(get(t, k, ""))); isempty(v) ? "" : path(v))
+    return HubContainers(; boxes = dir("boxes"), kaimon = dir("kaimon"), slate = dir("slate"),
+        image = String(get(t, "image", d.image)), name = String(get(t, "name", d.name)),
+        memory = lowercase(string(get(t, "memory", d.memory))), cpus = Float64(get(t, "cpus", d.cpus)),
+        pids = Int(get(t, "pids", d.pids)), uid = Int(get(t, "uid", d.uid)),
+        idle_minutes = Float64(get(t, "idle_minutes", d.idle_minutes)))
+end
+
+"The port of `project`'s hub, from its address on this machine in `hubs`, or `nothing`."
+function hub_port(s::SlateConfig, project::AbstractString)
+    m = match(r"^https?://(127\.0\.0\.1|localhost):(\d+)$", get(s.hubs, project, ""))
+    return m === nothing ? nothing : parse(Int, m.captures[2])
 end
 
 "Whether the knowledge base hosts Slate hubs."
@@ -1047,6 +1091,20 @@ function validate(c::Config)
             occursin(r"^https?://", a) || error("[slate.hosted] hubs.$p is the hub's address, like http://127.0.0.1:8795")
         end
         isempty(sl.secret) && error("[slate.hosted] needs the secret it shares with its hubs: secret = \"file:<path>\"")
+        hc = sl.containers
+        if hc !== nothing
+            for (k, v) in ("boxes" => hc.boxes, "kaimon" => hc.kaimon, "slate" => hc.slate)
+                isabspath(v) || error("[slate.hosted.containers] $k is a folder on this machine; got $(repr(v))")
+            end
+            occursin("{project}", hc.name) || error("[slate.hosted.containers] name must have {project} in it; got $(repr(hc.name))")
+            occursin(r"^\d+[kmg]?$", hc.memory) || error("[slate.hosted.containers] memory is like \"6g\"; got $(repr(hc.memory))")
+            (hc.cpus > 0 && hc.pids > 0 && hc.uid > 0 && hc.idle_minutes >= 0) ||
+                error("[slate.hosted.containers] cpus, pids and uid must be more than 0, and idle_minutes not negative")
+            for p in sl.projects
+                hub_port(sl, p) === nothing &&
+                    error("[slate.hosted.containers] $p's hub needs an address on this machine in hubs, like http://127.0.0.1:8795")
+            end
+        end
     end
     b = c.backup
     b.every_hours > 0 || error("[backup] every_hours must be more than 0, got $(b.every_hours)")

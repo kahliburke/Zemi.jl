@@ -103,6 +103,8 @@ function respond_service(kb::KB, req::HTTP.Request; shared::Bool)
             hosted_response(kb, req, parts, params)
         elseif shared && parts == ["hosted", "enter"]
             hosted_enter_response(kb, req, params)
+        elseif shared && parts == ["hosted", "ready"]
+            hosted_ready_response(kb, req, params)
         elseif shared && !isempty(parts) && parts[1] == "auth"
             auth_response(kb, sh, req, parts, params)
         elseif shared && !isempty(parts) && parts[1] == "mcp"
@@ -514,7 +516,7 @@ function start_shared(; kaimon_mode::Union{Symbol,Nothing} = nothing, dev::Bool 
     ready === nothing ? begin_sources() : @async (try wait(ready) catch end; begin_sources())
     db.config.dataset.role == :none || start_import(db)
     push!(r.tasks, follow_dataset!(db), start_watch!(db), follow_backups(db), follow_offsite(db), follow_notifications(db),
-                   follow_access(db))
+                   follow_access(db), follow_hub_containers(db))
     hosted && push!(r.tasks, start_autosync!(db))
     dev && push!(r.stops, start_dev!(db; api = "http://127.0.0.1:$(db.config.shared.port)", dev_port))
     return r
