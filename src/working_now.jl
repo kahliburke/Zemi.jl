@@ -187,9 +187,80 @@ function join_address(kb::KB, c)
     return kb.config.shared.base_url * "/hosted/enter?to=" * HTTP.escapeuri("https://$(slate_host(s, c.project))$(c.address)")
 end
 
+# ── Asking to join ────────────────────────────────────────────────────────────────────────────────
+# A notebook whose people ask to be asked first: the visitor's ask reaches the pages in its room over
+# their sockets (`knock`), the first of them to answer decides (`knock-answer`, see collab_message!), and
+# the visitor's page asks after the answer. An unanswered ask lapses.
+
+const KNOCKS = Dict{String,NamedTuple}()     # id → (; room, user_id, name, at, answer)
+const KNOCK_SECONDS = 300
+
+"""
+    knock!(kb, caller, project, document) -> String
+
+`caller`, who may contribute to `project`, asks the people in `document`'s room to let them join. The
+ask goes to the pages in the room; returns its id, to ask after its answer with [`knock_answer`](@ref).
+"""
+function knock!(kb::KB, caller::Caller, project::AbstractString, document::AbstractString)
+    key = need_project!(kb, caller, project, CONTRIBUTE)
+    caller.user_id === nothing && error("Asking to join belongs to accounts")
+    room = collab_room(key, strip(document))
+    pages = lock(() -> [p for p in COLLAB_PEERS if p.room == room && p.caller.via != :hosted_hub && p.caller.user_id != caller.user_id], COLLAB_LOCK)
+    isempty(pages) && error("Nobody is in that notebook now")
+    id = bytes2hex(rand(SECRET_RNG, UInt8, 12))
+    lock(COLLAB_LOCK) do
+        filter!(((_, k),) -> time() - k.at < KNOCK_SECONDS, KNOCKS)
+        KNOCKS[id] = (; room, user_id = caller.user_id, name = caller_name(caller), at = time(), answer = "")
+    end
+    msg = JSON.json(Dict("type" => "knock", "id" => id, "name" => caller_name(caller)))
+    foreach(p -> collab_send(p, msg), pages)
+    return id
+end
+
+"The answer to ask `id` of `caller`'s: `waiting`, `yes`, `no`, or `gone` (lapsed, or not theirs)."
+function knock_answer(caller::Caller, id::AbstractString)
+    k = lock(() -> get(KNOCKS, id, nothing), COLLAB_LOCK)
+    (k === nothing || k.user_id != caller.user_id || time() - k.at >= KNOCK_SECONDS) && return "gone"
+    return isempty(k.answer) ? "waiting" : k.answer
+end
+
+# The answer page `p` gives to ask `id`: taken from a person in the ask's room, the first answer only.
+# The others in the room are told it was answered, so their prompts go.
+function knock_answered!(p, id, answer)
+    (answer in ("yes", "no") && p.caller.via != :hosted_hub) || return
+    done = lock(COLLAB_LOCK) do
+        k = get(KNOCKS, id, nothing)
+        (k === nothing || k.room != p.room || !isempty(k.answer)) && return false
+        KNOCKS[id] = merge(k, (; answer))
+        true
+    end
+    done || return
+    msg = JSON.json(Dict("type" => "knock-answered", "id" => id, "answer" => answer, "by" => p.who))
+    foreach(q -> collab_send(q, msg), lock(() -> [q for q in COLLAB_PEERS if q.room == p.room], COLLAB_LOCK))
+end
+
+route!("POST", "/api/projects/:key/collab/knock"; need = "tasks.edit", project = CONTRIBUTE) do c
+    (; id = knock!(c.kb, c.caller, c[:key], String(get(json_body(c), "document", ""))))
+end
+
+route!("GET", "/api/collab/knock/:id"; need = "tasks.edit") do c
+    (; answer = knock_answer(c.caller, c[:id]))
+end
+
+"Where a visitor opens card `c`'s notebook on its project's hosted hub, joining its room there; `\"\"` when its project has none."
+function server_join_address(kb::KB, c)
+    s = hosted_slate(kb)
+    (s !== nothing && c.project in s.projects) || return ""
+    q = "kb=" * HTTP.escapeuri(kb.config.shared.base_url) * "&project=" * HTTP.escapeuri(c.project) *
+        "&document=" * HTTP.escapeuri(c.document) * "&title=" * HTTP.escapeuri(c.title)
+    return kb.config.shared.base_url * "/hosted/enter?to=" * HTTP.escapeuri("https://$(slate_host(s, c.project))/collab/join?$q")
+end
+
 route!("GET", "/api/collab/working"; need = "tasks.view") do c
     on = collab_on(c.kb)
-    (; on, cards = on ? [(; x..., join = x.drop_in == "no" ? "" : join_address(c.kb, x)) for x in working_now(c.kb, c.caller)] : NamedTuple[])
+    cards = on ? working_now(c.kb, c.caller) : NamedTuple[]
+    (; on, cards = [(; x..., join = x.drop_in == "no" ? "" : join_address(c.kb, x),
+                       server_join = x.drop_in == "no" ? "" : server_join_address(c.kb, x)) for x in cards])
 end
 
 route!("POST", "/api/me/slate"; need = "tasks.view") do c

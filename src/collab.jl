@@ -137,6 +137,8 @@ function collab_message!(p::CollabPeer, raw)
         foreach(q -> collab_send(q, msg), others)
     elseif kind == "ping"
         collab_send(p, """{"type":"pong"}""")
+    elseif kind == "knock-answer"                 # someone in the room answers an ask to join (working_now.jl)
+        knock_answered!(p, string(get(m, "id", "")), string(get(m, "answer", "")))
     end
 end
 

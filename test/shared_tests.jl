@@ -3407,8 +3407,43 @@ end
     @test K.room_shot(kb, as(eve), "RF/doc-1"; presence = two) === nothing
     K.room_notebook!(kb, as(ada), "RF", "doc-1"; title = "Reef survey", show = "visible")
     @test K.room_shot(kb, as(dee), "RF/doc-1"; presence = two) === nothing
-    # Through the API: a person's own choices, and the list.
     @test K.slate_settings(kb, cy) == (; show = "off", drop_in = "no")
+
+    # Asking to join: Cy's ask reaches the pages in the room, the first answer decides, and Cy hears it.
+    server = K.HTTP.listen!(K.service_handler(kb, req -> K.HTTP.Response(200, "plain")), "127.0.0.1", 0)
+    function page(uid)
+        tk = K.collab_ticket!(kb, as(uid), "RF", "doc-1").ticket
+        inbox, ready = Channel{Any}(100), Channel{Any}(1)
+        task = @async K.HTTP.WebSockets.open("ws://127.0.0.1:$(K.HTTP.port(server))/api/collab?ticket=$tk") do ws
+            put!(ready, ws)
+            for m in ws
+                put!(inbox, K.JSON.parse(String(m)))
+            end
+        end
+        bind(ready, task)
+        return take!(ready), inbox
+    end
+    next(inbox) = timedwait(() -> isready(inbox), 5.0) == :ok ? take!(inbox) : nothing
+    try
+        @test_throws "Nobody is in that notebook" K.knock!(kb, as(cy), "RF", "doc-1")
+        a, a_in = page(ada)
+        b, b_in = page(bea)
+        @test timedwait(() -> length(K.room_presence()["RF/doc-1"]) == 2, 5.0) == :ok
+        @test_throws K.Refusal K.knock!(kb, as(dee), "RF", "doc-1")          # a viewer cannot join, so cannot ask
+        id = K.knock!(kb, as(cy), "RF", "doc-1")
+        ka, kb_ = next(a_in), next(b_in)
+        @test ka["type"] == "knock" && ka["id"] == id && ka["name"] == K.caller_name(as(cy)) && kb_["id"] == id
+        @test K.knock_answer(as(cy), id) == "waiting" && K.knock_answer(as(bea), id) == "gone"
+        K.HTTP.WebSockets.send(a, K.JSON.json(Dict("type" => "knock-answer", "id" => id, "answer" => "yes")))
+        @test next(b_in)["type"] == "knock-answered" && next(a_in)["answer"] == "yes"
+        K.HTTP.WebSockets.send(b, K.JSON.json(Dict("type" => "knock-answer", "id" => id, "answer" => "no")))
+        @test timedwait(() -> K.knock_answer(as(cy), id) == "yes", 5.0) == :ok
+        sleep(0.3)
+        @test K.knock_answer(as(cy), id) == "yes"                             # the first answer holds
+        close(a); close(b)
+    finally
+        close(server)
+    end
     close(kb)
 end
 

@@ -7,13 +7,13 @@
 <script setup lang="ts">
 import KBNeedsService from './KBNeedsService.vue'
 import { ref, computed } from 'vue'
-import { getJSON, onLive, every, api } from './kbApi'
+import { getJSON, post, onLive, every, api } from './kbApi'
 import { clock, plural } from './kbFormat'
 import { projectHref, pageLink } from './kbLinks'
 
 type Person = { name: string; since: string }
 type Card = { project: string; room: string; document: string; title: string; people: Person[]; others: number; server: boolean;
-              changed_at: string; drop_in: 'no' | 'ask' | 'open'; hub: string; address: string; join: string;
+              changed_at: string; drop_in: 'no' | 'ask' | 'open'; hub: string; address: string; join: string; server_join: string;
               details: { outline: string[]; shot: boolean; contributors: string[] } | null }
 const on = ref(true)
 const cards = ref<Card[]>([])
@@ -34,6 +34,33 @@ async function load() {
 }
 onLive(async () => { await load(); return every(15_000, load) })
 
+// The visitor's own Slate hub, where "Open in my hub" goes: remembered in this browser.
+const HUB_KEY = 'zemiSlateHub'
+const myHub = ref(typeof localStorage === 'undefined' ? 'http://localhost:8765' : (localStorage.getItem(HUB_KEY) || 'http://localhost:8765'))
+function changeHub() {
+  const v = prompt('The address of your own Slate hub', myHub.value)
+  if (v && /^https?:\/\//.test(v.trim())) { myHub.value = v.trim().replace(/\/+$/, ''); localStorage.setItem(HUB_KEY, myHub.value) }
+}
+const kbBase = () => api.value || location.origin
+const ownJoin = (c: Card) => `${myHub.value}/collab/join?kb=${encodeURIComponent(kbBase())}&project=${encodeURIComponent(c.project)}` +
+  `&document=${encodeURIComponent(c.document)}&title=${encodeURIComponent(c.title)}`
+
+// Asking to join, by room: waiting for its people, then their answer.
+const asks = ref<Record<string, 'waiting' | 'yes' | 'no' | 'gone' | 'error'>>({})
+const askError = ref<Record<string, string>>({})
+async function ask(c: Card) {
+  asks.value[c.room] = 'waiting'
+  try {
+    const { id } = await post(`/api/projects/${encodeURIComponent(c.project)}/collab/knock`, JSON.stringify({ document: c.document }))
+    const stop = every(2000, async () => {
+      const { answer } = await getJSON(`/api/collab/knock/${id}`)
+      if (answer !== 'waiting') { asks.value[c.room] = answer; stop() }
+    })
+  } catch (e: any) { asks.value[c.room] = 'error'; askError.value[c.room] = e.message ?? String(e) }
+}
+// Whether the visitor may open the notebook now: it is open, or they asked and were let in.
+const mayOpen = (c: Card) => c.drop_in === 'open' || asks.value[c.room] === 'yes'
+
 const shot = (c: Card) => `${api.value}/api/projects/${encodeURIComponent(c.project)}/collab/shot?document=${encodeURIComponent(c.document)}&t=${tick.value}`
 const who = (c: Card) => [...c.people.map(p => p.name), ...(c.others ? [plural(c.others, 'other')] : [])].join(', ')
 const working = computed(() => cards.value.reduce((n, c) => n + c.people.length + c.others, 0))
@@ -47,6 +74,7 @@ const working = computed(() => cards.value.reduce((n, c) => n + c.people.length 
         <p class="kb-dim">
           {{ cards.length ? `${plural(working, 'person', 'people')} in ${plural(cards.length, 'notebook')}.` : 'Nobody is working on a notebook you can see right now.' }}
           What you show of your own work is set on <a :href="pageLink('/service/account')">your account</a>.
+          Your hub: <code>{{ myHub }}</code> <button class="kb-link kbw-change" @click="changeHub">change</button>
         </p>
         <div class="kbw-cards">
           <article v-for="c in cards" :key="c.room" class="kbw-card">
@@ -68,8 +96,18 @@ const working = computed(() => cards.value.reduce((n, c) => n + c.people.length 
                 </ol>
                 <p v-if="c.details.contributors.length" class="kbw-by kb-dim">Written by {{ c.details.contributors.join(', ') }}</p>
               </template>
-              <div v-if="c.join" class="kbw-actions">
-                <a class="kb-primary kbw-join" :href="c.join" target="_blank" rel="noopener">{{ c.drop_in === 'open' ? 'Drop in' : 'Ask to join' }}</a>
+              <div v-if="c.drop_in !== 'no'" class="kbw-actions">
+                <template v-if="mayOpen(c)">
+                  <a v-if="c.join" class="kb-primary kbw-join" :href="c.join" target="_blank" rel="noopener">Drop in</a>
+                  <template v-else>
+                    <a class="kb-primary kbw-join" :href="ownJoin(c)" target="_blank" rel="noopener" title="Join it in your own Slate hub">Open in my hub</a>
+                    <a v-if="c.server_join" class="kbw-join kbw-second" :href="c.server_join" target="_blank" rel="noopener"
+                       title="Join it on the group's server, in the browser">On the group's server</a>
+                  </template>
+                </template>
+                <button v-else-if="!asks[c.room]" class="kb-primary kbw-join" @click="ask(c)">Ask to join</button>
+                <span v-else class="kb-dim kbw-asked">{{ { waiting: 'Asked; waiting for an answer…', no: 'Not this time.',
+                  gone: 'Nobody answered.', error: askError[c.room] }[asks[c.room]] }}</span>
               </div>
             </div>
           </article>
@@ -95,5 +133,9 @@ const working = computed(() => cards.value.reduce((n, c) => n + c.people.length 
 .kbw-outline { margin: 0.2rem 0 0; padding-left: 1.2rem; font-size: 0.85rem; color: var(--vp-c-text-2); }
 .kbw-outline li { margin: 0; }
 .kbw-actions { margin-top: 0.4rem; }
+.kbw-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 0.6rem; }
 .kbw-join { display: inline-block; text-decoration: none; }
+.kbw-second { font-size: 0.85rem; }
+.kbw-asked { font-size: 0.85rem; }
+.kbw-change { font-size: 0.85rem; }
 </style>
