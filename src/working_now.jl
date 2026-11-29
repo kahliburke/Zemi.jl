@@ -115,14 +115,19 @@ function room_shot!(kb::KB, caller::Caller, project::AbstractString, document::A
     return true
 end
 
+"Whether room socket `p` is a notebook page's: a page announces itself in the room, a hub's link does not. Called holding `COLLAB_LOCK`."
+room_page(p) = !isempty(p.ids)
+
 """
     room_presence() -> Dict{String,Vector{NamedTuple}}
 
 Who is in each room now, by room: `(; user_id, name, since, server)` for each socket's person, the
-earliest first; `server` for a project's hosted hub.
+earliest first; `server` for a project's hosted hub. A person is in a room while a page of theirs is
+open in it (see [`room_page`](@ref)): their hub stays linked to the room as long as it has the
+notebook loaded, whether anyone has it open or not.
 """
 function room_presence()
-    peers = lock(() -> collect(COLLAB_PEERS), COLLAB_LOCK)
+    peers = lock(() -> [p for p in COLLAB_PEERS if room_page(p) || p.caller.via == :hosted_hub], COLLAB_LOCK)
     out = Dict{String,Vector{NamedTuple}}()
     for p in sort(peers; by = p -> p.since)
         push!(get!(Vector{NamedTuple}, out, p.room), (; user_id = p.caller.user_id, name = p.who, since = p.since, server = p.caller.via == :hosted_hub))
@@ -205,7 +210,7 @@ function knock!(kb::KB, caller::Caller, project::AbstractString, document::Abstr
     key = need_project!(kb, caller, project, CONTRIBUTE)
     caller.user_id === nothing && error("Asking to join belongs to accounts")
     room = collab_room(key, strip(document))
-    pages = lock(() -> [p for p in COLLAB_PEERS if p.room == room && p.caller.via != :hosted_hub && p.caller.user_id != caller.user_id], COLLAB_LOCK)
+    pages = lock(() -> [p for p in COLLAB_PEERS if p.room == room && room_page(p) && p.caller.via != :hosted_hub && p.caller.user_id != caller.user_id], COLLAB_LOCK)
     isempty(pages) && error("Nobody is in that notebook now")
     id = bytes2hex(rand(SECRET_RNG, UInt8, 12))
     lock(COLLAB_LOCK) do

@@ -3411,10 +3411,13 @@ end
 
     # Asking to join: Cy's ask reaches the pages in the room, the first answer decides, and Cy hears it.
     server = K.HTTP.listen!(K.service_handler(kb, req -> K.HTTP.Response(200, "plain")), "127.0.0.1", 0)
-    function page(uid)
+    # A page announces itself in the room; a hub's link to it does not.
+    function page(uid; announce = true)
         tk = K.collab_ticket!(kb, as(uid), "RF", "doc-1").ticket
         inbox, ready = Channel{Any}(100), Channel{Any}(1)
         task = @async K.HTTP.WebSockets.open("ws://127.0.0.1:$(K.HTTP.port(server))/api/collab?ticket=$tk") do ws
+            announce && K.HTTP.WebSockets.send(ws, K.JSON.json(Dict("type" => "publish", "topic" => "RF/doc-1",
+                                                                       "data" => Dict("type" => "announce", "from" => "page-$uid"))))
             put!(ready, ws)
             for m in ws
                 put!(inbox, K.JSON.parse(String(m)))
@@ -3425,10 +3428,13 @@ end
     end
     next(inbox) = timedwait(() -> isready(inbox), 5.0) == :ok ? take!(inbox) : nothing
     try
+        h, _ = page(bea; announce = false)
+        @test timedwait(() -> any(p -> p.room == "RF/doc-1", K.COLLAB_PEERS), 5.0) == :ok
+        @test !haskey(K.room_presence(), "RF/doc-1")                           # a hub with the notebook loaded, nobody looking
         @test_throws "Nobody is in that notebook" K.knock!(kb, as(cy), "RF", "doc-1")
         a, a_in = page(ada)
         b, b_in = page(bea)
-        @test timedwait(() -> length(K.room_presence()["RF/doc-1"]) == 2, 5.0) == :ok
+        @test timedwait(() -> length(get(K.room_presence(), "RF/doc-1", [])) == 2, 5.0) == :ok
         @test_throws K.Refusal K.knock!(kb, as(dee), "RF", "doc-1")          # a viewer cannot join, so cannot ask
         id = K.knock!(kb, as(cy), "RF", "doc-1")
         ka, kb_ = next(a_in), next(b_in)
@@ -3440,7 +3446,7 @@ end
         @test timedwait(() -> K.knock_answer(as(cy), id) == "yes", 5.0) == :ok
         sleep(0.3)
         @test K.knock_answer(as(cy), id) == "yes"                             # the first answer holds
-        close(a); close(b)
+        close(a); close(b); close(h)
     finally
         close(server)
     end
