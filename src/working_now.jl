@@ -259,8 +259,13 @@ end
 route!("GET", "/api/collab/working"; need = "tasks.view") do c
     on = collab_on(c.kb)
     cards = on ? working_now(c.kb, c.caller) : NamedTuple[]
-    (; on, cards = [(; x..., join = x.drop_in == "no" ? "" : join_address(c.kb, x),
-                       server_join = x.drop_in == "no" ? "" : server_join_address(c.kb, x)) for x in cards])
+    # The knowledge base's own address, for a visitor's hub to ask for its ticket at: the configured one,
+    # else the API's under `zemi dev` (whose server forwards with the browser's host), else the one this
+    # request came to.
+    base, host = c.kb.config.shared.base_url, HTTP.header(c.req, "Host", "localhost")
+    kb = !isempty(base) ? base : (!isempty(DEV_API[]) && DEV_URL[] == "http://$host") ? DEV_API[] : "http://$host"
+    (; on, kb, cards = [(; x..., join = x.drop_in == "no" ? "" : join_address(c.kb, x),
+                           server_join = x.drop_in == "no" ? "" : server_join_address(c.kb, x)) for x in cards])
 end
 
 route!("POST", "/api/me/slate"; need = "tasks.view") do c

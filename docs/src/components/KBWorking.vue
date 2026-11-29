@@ -26,6 +26,7 @@ async function load() {
   try {
     const r = await getJSON('/api/collab/working')
     on.value = r.on
+    kbAddress.value = r.kb || ''
     cards.value = r.cards
     tick.value = Math.floor(Date.now() / 60_000)
     error.value = ''
@@ -41,7 +42,9 @@ function changeHub() {
   const v = prompt('The address of your own Slate hub', myHub.value)
   if (v && /^https?:\/\//.test(v.trim())) { myHub.value = v.trim().replace(/\/+$/, ''); localStorage.setItem(HUB_KEY, myHub.value) }
 }
-const kbBase = () => api.value || location.origin
+// The knowledge base's address, as it says it (the site may be served from elsewhere, as in development).
+const kbAddress = ref('')
+const kbBase = () => kbAddress.value || api.value || location.origin
 const ownJoin = (c: Card) => `${myHub.value}/collab/join?kb=${encodeURIComponent(kbBase())}&project=${encodeURIComponent(c.project)}` +
   `&document=${encodeURIComponent(c.document)}&title=${encodeURIComponent(c.title)}`
 

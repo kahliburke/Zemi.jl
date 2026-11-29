@@ -10,6 +10,8 @@ dev_dir(c::Config) = joinpath(site_root(c), "dev")
 
 "The development server's address, which the API server sends requests for pages to."
 const DEV_URL = Ref("")
+"The API's address under `zemi dev`, which the development server forwards to."
+const DEV_API = Ref("")
 const DEV_SERVER = Ref{Union{Base.Process,Nothing}}(nothing)
 # The process writing changed pages (docs/dev_writer.jl), started when first needed.
 const PAGE_WRITER = Ref{Union{Base.Process,Nothing}}(nothing)
@@ -278,6 +280,7 @@ here and a page writer started afresh. Returns a function that stops the develop
 function start_dev!(kb::KB; api::AbstractString, dev_port::Integer = dev_server_port(kb.config))
     c = kb.config
     DEV_URL[] = "http://localhost:$dev_port"
+    DEV_API[] = String(api)
     @info "[dev] Writing the pages, without bundling"
     write_dev_pages!(kb; api)
     start_dev_server!(c; port = dev_port)
