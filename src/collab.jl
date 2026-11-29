@@ -368,6 +368,31 @@ function room_hub_keys(kb::KB, project::AbstractString)
     return out
 end
 
+"""
+    collab_projects(kb, caller; remote = "") -> Vector{NamedTuple}
+
+The projects whose notebooks `caller` may write in (they contribute to them), for their Slate hub to
+offer: `(; key, name, codebase, members)`, each member `(; user_id, name, role)`. With `remote`, a git
+repository's address (as the notebook's folder has it), `codebase` says whether the repository is one
+of the project's codebases, and those projects come first.
+"""
+function collab_projects(kb::KB, caller::Caller; remote::AbstractString = "")
+    url = isempty(strip(remote)) ? "" : clone_url(remote)
+    matching = isempty(url) ? Set{String}() :
+        Set(String(r.key) for r in query(kb, """SELECT p.key FROM project_codebases pc JOIN projects p ON p.id = pc.project_id
+                                                JOIN papers d ON d.id = pc.codebase_id WHERE d.remote = ?""", (url,)))
+    out = [(; key = p.key, name = p.name, codebase = p.key in matching,
+              members = [(; m.user_id, name = isempty(m.name) ? m.email : m.name, m.role) for m in members(kb, p.key)])
+           for p in projects(kb) if project_access(kb, caller, p.key) >= CONTRIBUTE]
+    return sort!(out; by = p -> (!p.codebase, lowercase(p.name)))
+end
+
+# A hub's question: which projects may this person write notebooks in, and is one of them this
+# notebook's codebase's.
+route!("GET", "/api/collab/projects"; need = "tasks.edit") do c
+    (; projects = collab_projects(c.kb, c.caller; remote = get(c.params, "remote", "")))
+end
+
 route!("POST", "/api/projects/:key/collab/ticket"; need = "tasks.edit", project = CONTRIBUTE) do c
     b = json_body(c)
     hub = String(get(b, "hub_key", ""))

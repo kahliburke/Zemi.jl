@@ -3453,6 +3453,35 @@ end
     close(kb)
 end
 
+@zset "a hub learns which projects its person writes notebooks in, and which is the notebook's codebase's" begin
+    sh = shared_config(sign_up = :open, default_role = "Reader")
+    kb = open_kb(temp_config(; shared = sh, layers = Layer[], slate = K.SlateConfig(shared = true)))
+    K.ensure_roles!(kb)
+    account(email) = (uid = K.sign_in!(kb, sh, "Campus", email; email, verified = true); K.set_roles!(kb, uid, ["Learner"]); uid)
+    as(uid) = K.session_caller(kb, K.start_session!(kb, uid, sh))
+    ada, bea, dee = account("ada@x.org"), account("bea@x.org"), account("dee@x.org")
+    K.create_project!(kb, "Reefs"; key = "RF", owner = ada, by = K.person("Ada"))
+    K.create_project!(kb, "Archive"; key = "AR", owner = ada, by = K.person("Ada"))
+    K.set_member!(kb, "RF", bea, "contributor"); K.set_member!(kb, "AR", bea, "contributor")
+    K.set_member!(kb, "RF", dee, "viewer")
+    code = K.add_codebase!(kb, mktempdir(); name = "Reef code")
+    K.execute!(kb, "UPDATE papers SET remote = ? WHERE doc_id = ?", ("https://github.com/reefs/survey.git", code))
+    K.link_codebase!(kb, K.project_id(kb, "RF"), K.paper_id(kb, code); by = "Ada")
+
+    ps = K.collab_projects(kb, as(bea))
+    @test [p.key for p in ps] == ["AR", "RF"] && !any(p -> p.codebase, ps)          # by name, none matched
+    # The notebook's folder is a clone of the reef repository, by any of its addresses: that project first.
+    for remote in ("git@github.com:reefs/survey.git", "https://github.com/reefs/survey", "https://github.com/reefs/survey.git")
+        ps = K.collab_projects(kb, as(bea); remote)
+        @test first(ps).key == "RF" && first(ps).codebase && !last(ps).codebase
+    end
+    rf = first(K.collab_projects(kb, as(bea); remote = "https://github.com/reefs/survey"))
+    @test Set(m.name for m in rf.members) == Set(["ada@x.org", "bea@x.org", "dee@x.org"]) && !any(m -> hasproperty(m, :email), rf.members)
+    # A viewer writes no notebooks in the project, so it is not offered.
+    @test isempty(K.collab_projects(kb, as(dee)))
+    close(kb)
+end
+
 @zset "the [slate] section of the config" begin
     @test !K.slate_hosted(K.slate_config(Dict{String,Any}()))
     s = K.slate_config(Dict{String,Any}("shared" => true, "hosted" => Dict{String,Any}("host" => "{project}.Slate.example.org",
