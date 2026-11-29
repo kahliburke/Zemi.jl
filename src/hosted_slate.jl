@@ -105,6 +105,16 @@ function hosted_access_ended(kb::KB, ended)
 end
 
 """
+    hosted_tls_response(kb, params) -> HTTP.Response
+
+`/.zemi/tls?domain=<host>`, the web server's question before it gets a certificate for a host on demand:
+200 for a hosted project's hub host, 404 for anything else.
+"""
+hosted_tls_response(kb::KB, params) =
+    (s = hosted_slate(kb); s !== nothing && slate_project_at(s, get(params, "domain", "")) !== nothing) ?
+        HTTP.Response(200) : HTTP.Response(404)
+
+"""
     hosted_enter_response(kb, req, params) -> HTTP.Response
 
 `/hosted/enter?to=<address on a hub's host>`, on the knowledge base's own host: for a contributor to

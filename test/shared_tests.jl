@@ -3337,6 +3337,10 @@ end
         @test all(s -> s.user_id != bea, values(K.HOSTED_SESSIONS))
         @test timedwait(() -> isready(told), 10.0) == :ok
         @test take!(told) == (rfsecret, "/api/collab/access-ended", Dict("users" => [string(bea)]))
+        # The web server asks before getting a certificate on demand: yes for a hub's host only.
+        @test go(req("GET", "/.zemi/tls?domain=$host"; host = "127.0.0.1:8830")).status == 200
+        @test go(req("GET", "/.zemi/tls?domain=ot.slate.kb.example.org"; host = "127.0.0.1:8830")).status == 200
+        @test go(req("GET", "/.zemi/tls?domain=evil.slate.kb.example.org"; host = "127.0.0.1:8830")).status == 404
         # On another host, `/.zemi/` is not a hub's.
         @test go(req("GET", "/.zemi/check"; cookie = hosted)).status != 200
     finally
