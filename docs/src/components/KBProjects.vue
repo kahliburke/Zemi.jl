@@ -6,7 +6,6 @@
 -->
 <script setup lang="ts">
 import KBWorkingStrip from './KBWorkingStrip.vue'
-import KBProjectNotebooks from './KBProjectNotebooks.vue'
 import KBNeedsService from './KBNeedsService.vue'
 import { ref, shallowRef, computed, onMounted, onBeforeUnmount, watch, nextTick } from 'vue'
 import { api, getJSON, post, can, me, shared, latest, isStale, onLive, uploadMedia } from './kbApi'
@@ -22,7 +21,7 @@ import KBRecordUpload from './KBRecordUpload.vue'
 import KBLibrary from './KBLibrary.vue'
 import KBProjectCodebases, { type ProjectCodebase, type ProjectOrg } from './KBProjectCodebases.vue'
 import { sourceHref, onTaskRef, setCodebase, setPeople, plainRefs } from './kbRefs'
-import { findingHref, recordHref, kbPage, taskHref } from './kbLinks'
+import { findingHref, recordHref, kbPage, taskHref, projectNotebooksHref } from './kbLinks'
 import { loadMarkdown, escapeText, type Render } from './kbMarkdown'
 import { plainLine } from './kbUtils'
 import { when, editTime } from './kbFormat'
@@ -557,6 +556,17 @@ async function loadDeclined() { try { declined.value = await getJSON(`/api/proje
 const toggleDeclined = () => declined.value ? (declined.value = null) : loadDeclined()
 // The project's library (KBLibrary): the papers, notebooks and codebases it works from.
 const library = ref(false)
+// A project whose notebooks a hub here keeps has a Notebooks view, a page of its own, with how many.
+const hostedNotebooks = ref<{ n: number } | null>(null)
+async function loadHostedNotebooks(k: string) {
+  hostedNotebooks.value = null
+  if (!k) return
+  try {
+    const r = await getJSON(`/api/projects/${encodeURIComponent(k)}/collab/notebooks`)
+    if (r.hosted && key.value === k) hostedNotebooks.value = { n: (r.notebooks || []).length }
+  } catch { /* not hosted, or not reachable: no view */ }
+}
+watch(key, loadHostedNotebooks, { immediate: true })
 async function decline(r: string, undo = false) {
   const reason = undo ? '' : prompt(`Decline ${r}? Why (optional):`, '')
   if (reason === null) return
@@ -1279,6 +1289,7 @@ function keepRecordsOpen(open: boolean) {
           <button class="kbp-view" @click="reviewing = true"><KBIcon name="chart" :size="16" />Review</button>
           <a class="kbp-view" :href="findingHref(key)"><KBIcon name="finding" :size="16" />Findings<span v-if="board.findings" class="kbp-view-n">{{ board.findings }}</span></a>
           <button class="kbp-view" @click="library = true"><KBIcon name="library" :size="16" />Library</button>
+          <a v-if="hostedNotebooks" class="kbp-view" :href="projectNotebooksHref(key)"><KBIcon name="notebook" :size="16" />Notebooks<span v-if="hostedNotebooks.n" class="kbp-view-n">{{ hostedNotebooks.n }}</span></a>
           <button v-if="!focus" class="kbp-view" :class="{ on: declined }" :aria-pressed="!!declined" @click="toggleDeclined"><KBIcon name="block" :size="16" />Declined</button>
         </nav>
         <span class="kbp-spacer"></span>
@@ -1493,7 +1504,6 @@ function keepRecordsOpen(open: boolean) {
       </div>
 
       <KBWorkingStrip v-if="board" :project="board.project.key" />
-      <KBProjectNotebooks v-if="board" :project="board.project.key" />
       <section v-if="board && focus" class="kbp-focus" aria-label="What waits on you in the project">
         <div v-if="board.project.description" class="kbp-focus-about">
           <div class="kbp-context-head"><span class="kbp-waiting-label">About {{ board.project.key }}</span>

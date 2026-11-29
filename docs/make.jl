@@ -108,7 +108,7 @@ DocumenterVitepress.vitepress_components(::KnowledgeBaseSite) =
                                                       "KBDownload", "KBBibliography", "KBMissing", "KBWatch", "KBDaily", "KBInLibraries", "KBAuthors", "KBAccount",
                                                       "KBSources", "KBServices",
                                                       "KBAccountPage", "KBLibraryStatus", "KBOperations", "KBConfiguration", "KBLayers", "KBAdmin", "KBUpdate", "KBPalette", "KBShare",
-                                                      "KBProjects", "KBWorking", "KBFindings", "KBMarkdownAttachment", "KBPaperPage", "KBPaperList", "KBTopics", "KBTopicPage",
+                                                      "KBProjects", "KBProjectNotebooks", "KBWorking", "KBFindings", "KBMarkdownAttachment", "KBPaperPage", "KBPaperList", "KBTopics", "KBTopicPage",
                                                       "KBStatusTables", "KBCodeFilePage", "KBCodebasePage", "KBCodebases", "KBDayPage",
                                                       "KBRecordPage", "KBRecords", "KBResourcePage", "KBResources", "KBExplore",
                                                       "KBSetup", "KBInstall", "KBOpenSource")]

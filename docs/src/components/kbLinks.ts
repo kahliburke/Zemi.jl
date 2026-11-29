@@ -48,6 +48,8 @@ export const manageHref = (id: string) => `${kbPage('manage')}?id=${encodeURICom
 
 /** A project's board. */
 export const projectHref = (key: string) => `${pageLink('/projects')}#${key}`
+/** A hosted project's notebooks, on their own page. */
+export const projectNotebooksHref = (key: string) => `${pageLink('/project-notebooks')}#${key}`
 /** A task, open on its project's board. */
 export const taskHref = (ref: string) => `${pageLink('/projects')}#${ref}`
 /** A finding, or what the findings page's address names (`KB` for a project's, `new/KB-12` for a new one). */
