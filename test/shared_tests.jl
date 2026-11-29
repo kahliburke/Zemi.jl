@@ -3648,8 +3648,13 @@ end
         @test [c[1] for c in calls] == ["run", "inspect", "run"] && "/scripts/setup.jl" in calls[1] && calls[3][2] == "-d"
         ready = K.JSON.parse(String(go(req("/hosted/ready?project=RF")).body))
         @test ready["ready"] && ready["state"] == "up"
-        # Up, entering goes on to the hub.
-        @test go(req("/hosted/enter?to=" * K.HTTP.escapeuri("https://rf.slate.kb.example.org/"))).status == 302
+        # Up, entering goes on to the hub, and its cookie passes the check.
+        r = go(req("/hosted/enter?to=" * K.HTTP.escapeuri("https://rf.slate.kb.example.org/")))
+        @test r.status == 302
+        host = "rf.slate.kb.example.org"
+        hosted = first(split(K.HTTP.header(go(K.HTTP.Request("GET", replace(K.HTTP.header(r, "Location"), "https://$host" => ""), ["Host" => host], "")), "Set-Cookie"), ';'))
+        check(accept) = go(K.HTTP.Request("GET", "/.zemi/check", ["Host" => host, "Cookie" => hosted, "Accept" => accept, "X-Forwarded-Uri" => "/n/table"], ""))
+        @test check("text/html").status == 200
         # Idle: kept while used recently, a page is open, or a cell runs; stopped after idle_minutes.
         later = time() + 31 * 60
         @test isempty(K.stop_idle_hubs!(kb))
@@ -3659,14 +3664,23 @@ end
         @test isempty(K.stop_idle_hubs!(kb; now = later))
         busy[] = false
         @test K.stop_idle_hubs!(kb; now = later + 31 * 60) == ["RF"] && K.hub_state("RF").state == :stopped && last(calls)[1] == "stop"
+        # Asleep, a page on the hub's host is sent to enter, which starts it; its other requests wait.
+        asleep = check("text/html")
+        @test asleep.status == 302 && occursin("/hosted/enter?to=" * K.HTTP.escapeuri("https://$host/n/table"), K.HTTP.header(asleep, "Location"))
+        @test check("application/json").status == 503
         # Started again, the container it has is started, and its environment is not built again.
         empty!(calls)
         wait(K.start_hub!(kb, "RF"))
         @test [c[1] for c in calls] == ["inspect", "start"] && K.hub_state("RF").state == :up
+        @test check("text/html").status == 200
+        # The page waiting on a start shows the latest line the container wrote, without its colours.
+        K.DOCKER[] = args -> (; ok = true, out = "\e[32mPrecompiling KaimonSlate\e[0m\n┌ Info: Kaimon Slate hub\n└ @ Main hub.jl:9\n", err = "")
+        @test K.hub_log_line(hc, "RF", :loading) == "┌ Info: Kaimon Slate hub"
+        @test K.hub_log_line(hc, "RF", :folder) == ""
     finally
         K.DOCKER[] = K._docker_cli
         K.HUB_ANSWERS[] = K._hub_answers_http
-        lock(() -> (empty!(K.HUB_STATES); empty!(K.HUB_ACTIVE)), K.HUB_LOCK)
+        lock(() -> (empty!(K.HUB_STATES); empty!(K.HUB_ACTIVE); empty!(K.HUB_UP)), K.HUB_LOCK)
         close(kb)
     end
 end

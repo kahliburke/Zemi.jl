@@ -72,6 +72,33 @@ const HUB_STATES = Dict{String,NamedTuple}()     # project → (; state, since, 
 const HUB_ACTIVE = Dict{String,Float64}()        # project → when someone last used its hub
 const HUB_LOCK = ReentrantLock()
 
+# Where a start has got to: `:folder`, `:environment` (building it, the first time only), `:container`,
+# then `:loading` (the hub loading in its container), and when the start began.
+const HUB_STEPS = Dict{String,NamedTuple}()     # project → (; step, began)
+_hub_step!(project, step) = lock(() -> (HUB_STEPS[String(project)] = (; step, began = step === :folder ? time() :
+                                         get(HUB_STEPS, String(project), (; began = time())).began)), HUB_LOCK)
+hub_step(project::AbstractString) = lock(() -> get(HUB_STEPS, String(project), (; step = :folder, began = time())), HUB_LOCK)
+
+"""
+    hub_log_line(hc, project, step) -> String
+
+The latest line the container working on `project`'s start wrote, for the page waiting on it: the
+setup container's while the environment is built, else the hub's. `""` without one.
+"""
+function hub_log_line(hc::HubContainers, project::AbstractString, step::Symbol)
+    step in (:environment, :container, :loading) || return ""
+    name = hub_container_name(hc, project) * (step === :environment ? "-setup" : "")
+    r = docker("logs", "--tail", "30", name)
+    r.ok || return ""
+    lines = split(replace(r.out * "\n" * r.err, r"\e\[[0-9;?]*[A-Za-z]" => ""), r"[\r\n]+")
+    for l in Iterators.reverse(lines)
+        t = strip(l)
+        (isempty(t) || startswith(t, "└") || startswith(t, "│")) && continue
+        return first(String(t), 160)
+    end
+    return ""
+end
+
 hub_state(project::AbstractString) = lock(() -> get(HUB_STATES, String(project), (; state = :unknown, since = 0.0, error = "")), HUB_LOCK)
 _hub_state!(project, state; error = "") = lock(() -> (HUB_STATES[String(project)] = (; state, since = time(), error = String(error))), HUB_LOCK)
 
@@ -81,6 +108,23 @@ hub_active!(project::AbstractString) = (lock(() -> (HUB_ACTIVE[String(project)] 
 "What `project`'s hub says of its notebooks when it answers, else `nothing`."
 hub_answer(s::SlateConfig, project::AbstractString) =
     (a = get(s.hubs, uppercase(String(project)), ""); isempty(a) ? nothing : HUB_ANSWERS[](a))
+
+const HUB_UP = Dict{String,Tuple{Float64,Bool}}()   # project → (when asked, whether its hub answered)
+
+"""
+    hub_up(s, project; within = 5) -> Bool
+
+Whether `project`'s hub answers, as last asked no more than `within` seconds ago. The check before
+every request to a hub asks it, so the answer is kept a moment rather than asked each time.
+"""
+function hub_up(s::SlateConfig, project::AbstractString; within::Real = 5)
+    p = uppercase(String(project))
+    seen = lock(() -> get(HUB_UP, p, nothing), HUB_LOCK)
+    seen !== nothing && time() - seen[1] < within && return seen[2]
+    up = hub_answer(s, p) !== nothing
+    lock(() -> (HUB_UP[p] = (time(), up)), HUB_LOCK)
+    return up
+end
 
 "The container's state as Docker has it: \"running\", \"exited\", …, or \"\" when there is none."
 function container_status(hc::HubContainers, project::AbstractString)
@@ -126,19 +170,23 @@ function start_hub!(kb::KB, project::AbstractString)
     go || return nothing
     return Threads.@spawn try
         hc = s.containers
+        _hub_step!(p, :folder)
         box = prepare_box!(s, p)
         if !isfile(joinpath(box, "env", "Manifest.toml"))
             _hub_state!(p, :preparing)
+            _hub_step!(p, :environment)
             r = docker("run", hub_docker_args(s, p, :setup)...)
             r.ok || error("Building the hub's environment failed: " * last(r.err, 500))
             _hub_state!(p, :starting)
         end
+        _hub_step!(p, :container)
         st = container_status(hc, p)
         r = st == "running" ? (; ok = true, out = "", err = "") :
             isempty(st) ? docker("run", hub_docker_args(s, p, :hub)...) : docker("start", hub_container_name(hc, p))
         r.ok || error("Starting the hub's container failed: " * last(r.err, 500))
+        _hub_step!(p, :loading)
         for _ in 1:300
-            hub_answer(s, p) === nothing || (_hub_state!(p, :up); hub_active!(p); return)
+            hub_answer(s, p) === nothing || (_hub_state!(p, :up); hub_active!(p); lock(() -> delete!(HUB_UP, p), HUB_LOCK); return)
             sleep(1)
         end
         error("The hub's container started, but the hub did not answer")
@@ -169,6 +217,7 @@ function stop_idle_hubs!(kb::KB; now::Real = time())
         r = docker("stop", hub_container_name(hc, p))
         if r.ok
             _hub_state!(p, :stopped)
+            lock(() -> delete!(HUB_UP, p), HUB_LOCK)
             push!(stopped, p)
             @info "Stopped an idle hosted hub" project = p
         else
@@ -203,32 +252,69 @@ function hosted_ready_response(kb::KB, req::HTTP.Request, params)
     ready = hub_answer(s, p) !== nothing
     st = hub_state(p)
     ready || st.state in (:starting, :preparing, :failed) || start_hub!(kb, p)
-    st = hub_state(p)
-    return json_response(Dict("ready" => ready, "state" => ready ? "up" : String(st.state), "error" => st.error))
+    st, step = hub_state(p), hub_step(p)
+    return json_response(Dict("ready" => ready, "state" => ready ? "up" : String(st.state), "error" => st.error,
+                              "step" => String(step.step), "elapsed" => round(Int, time() - step.began),
+                              "log" => ready ? "" : hub_log_line(s.containers, p, step.step)))
 end
 
-# The page a contributor sees while their project's hub starts: it asks until the hub is up, then
-# goes on to where they were going.
+# The page a contributor sees while their project's hub starts: the steps of the start, each ticked as
+# it is done, the time it has taken, and the latest line the container wrote. It asks every two
+# seconds, and goes on to where the person was going once the hub is up.
 function hosted_starting_page(project::AbstractString)
     p = String(project)                       # a project key: capitals and digits
     html = """<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-        <title>Starting $(p)'s notebooks</title><style>body{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;
-        background:#0d1020;color:#e8eaf2;font:15px/1.5 -apple-system,"Helvetica Neue",sans-serif}
-        div{max-width:440px;padding:26px 30px;border-radius:12px;background:#151a2b;border:1px solid #2c3454;text-align:center}
-        h1{margin:0 0 8px;font-size:19px;font-weight:600}p{margin:0;color:#aab2cc}</style></head>
-        <body><div><h1>Starting $(p)'s notebooks</h1><p id="s">The project's hub was asleep. It is starting, which takes a moment.</p></div>
+        <title>Starting $(p)'s notebooks</title><style>
+        body{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;background:#0d1020;color:#e8eaf2;
+             font:15px/1.5 -apple-system,"Helvetica Neue",sans-serif}
+        .card{width:min(480px,90vw);padding:26px 30px;border-radius:12px;background:#151a2b;border:1px solid #2c3454}
+        h1{margin:0 0 4px;font-size:19px;font-weight:600}.sub{margin:0 0 18px;color:#aab2cc;font-size:14px}
+        ol{list-style:none;margin:0 0 16px;padding:0}li{display:flex;align-items:center;gap:10px;padding:5px 0;color:#6f7896}
+        li.now{color:#e8eaf2}li.done{color:#aab2cc}li.skip{display:none}
+        .m{width:16px;height:16px;flex:none;display:inline-flex;align-items:center;justify-content:center;font-size:12px}
+        li.done .m::before{content:"✓";color:#3fb950}li.todo .m::before{content:"○"}
+        li.now .m{border:2px solid #2f6fd0;border-top-color:transparent;border-radius:50%;animation:spin .8s linear infinite;box-sizing:border-box}
+        @keyframes spin{to{transform:rotate(360deg)}}
+        .t{margin-left:auto;font-variant-numeric:tabular-nums;color:#6f7896;font-size:13px}
+        .log{min-height:1.4em;margin:0;padding:8px 10px;border-radius:7px;background:#0d1020;color:#8f98b8;
+             font:12px/1.4 ui-monospace,Menlo,monospace;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+        .err{color:#f0a8a8}</style></head>
+        <body><div class="card"><h1>Starting $(p)'s notebooks</h1>
+        <p class="sub" id="sub">The project's hub was asleep. Starting it usually takes about a minute.</p>
+        <ol id="steps">
+          <li data-s="folder"><span class="m"></span>Getting the project's folder ready</li>
+          <li data-s="environment"><span class="m"></span>Building its Julia environment (the first time only: a few minutes)</li>
+          <li data-s="container"><span class="m"></span>Starting its container</li>
+          <li data-s="loading"><span class="m"></span>Loading Slate and the project's notebooks<span class="t" id="t"></span></li>
+        </ol>
+        <p class="log" id="log" title="The latest line the container wrote"></p></div>
         <script>
-        const say = { preparing: "Setting up the project's hub for the first time. This takes a few minutes.",
-                      starting: "The project's hub was asleep. It is starting, which takes a moment." };
+        const order = ['folder', 'environment', 'container', 'loading'];
+        let elapsed = 0, built = false;
+        const clock = s => Math.floor(s / 60) + ':' + String(s % 60).padStart(2, '0');
+        setInterval(() => { elapsed++; document.getElementById('t').textContent = clock(elapsed); }, 1000);
+        function show(r) {
+          if (r.step === 'environment') built = true;
+          const at = order.indexOf(r.step);
+          document.querySelectorAll('#steps li').forEach(li => {
+            const i = order.indexOf(li.dataset.s);
+            li.className = li.dataset.s === 'environment' && !built && at > i ? 'skip' : i < at ? 'done' : i === at ? 'now' : 'todo';
+          });
+          if (typeof r.elapsed === 'number' && Math.abs(r.elapsed - elapsed) > 2) elapsed = r.elapsed;
+          document.getElementById('log').textContent = r.log || '';
+        }
         async function ask() {
-          const r = await fetch('/hosted/ready?project=' + encodeURIComponent($(JSON.json(String(project)))), { cache: 'no-store' })
+          const r = await fetch('/hosted/ready?project=' + encodeURIComponent($(JSON.json(p))), { cache: 'no-store' })
             .then(x => x.json()).catch(() => null);
-          if (r && r.ready) { location.reload(); return; }
-          if (r && r.state === 'failed') { document.getElementById('s').textContent = 'The hub did not start: ' + (r.error || 'no reason given'); return; }
-          if (r && say[r.state]) document.getElementById('s').textContent = say[r.state];
+          if (r && r.ready) { document.querySelectorAll('#steps li').forEach(li => li.className = li.className === 'skip' ? 'skip' : 'done'); location.reload(); return; }
+          if (r && r.state === 'failed') {
+            const s = document.getElementById('sub'); s.textContent = 'The hub did not start: ' + (r.error || 'no reason given'); s.className = 'sub err';
+            document.querySelectorAll('#steps li.now').forEach(li => li.className = 'todo'); return;
+          }
+          if (r) show(r);
           setTimeout(ask, 2000);
         }
-        setTimeout(ask, 1500);
+        ask();
         </script></body></html>"""
     return HTTP.Response(200, ["Content-Type" => "text/html; charset=utf-8", "Cache-Control" => "no-store"], html)
 end

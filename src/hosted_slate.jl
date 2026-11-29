@@ -272,6 +272,14 @@ function hosted_response(kb::KB, req::HTTP.Request, parts, params)
                 HTTP.Response(401, ["Content-Type" => "text/plain; charset=utf-8"], "Sign in at $base first.") :
                 HTTP.Response(403, ["Content-Type" => "text/plain; charset=utf-8"], "You are not one of $(project)'s contributors.")
         end
+        # A hub the knowledge base runs, asleep: a page is sent to enter, which starts it and waits;
+        # anything else is told to come back.
+        if s.containers !== nothing && !hub_up(s, project)
+            uri = HTTP.header(req, "X-Forwarded-Uri", "/")
+            req.method == "GET" && occursin("text/html", HTTP.header(req, "Accept", "")) &&
+                return redirect("$base/hosted/enter?to=" * HTTP.escapeuri("https://$host$uri"))
+            return HTTP.Response(503, ["Content-Type" => "text/plain; charset=utf-8", "Retry-After" => "10"], "$(project)'s hub is starting.")
+        end
         hub_active!(project)
         return HTTP.Response(200, ["X-Zemi-User" => string(caller.user_id), "X-Zemi-Name" => caller_name(caller),
                                    "X-Zemi-Project" => project])
