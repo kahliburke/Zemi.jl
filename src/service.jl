@@ -97,7 +97,7 @@ function respond_service(kb::KB, req::HTTP.Request; shared::Bool)
             locked
         elseif !shared && oauth
             oauth_response(kb, sh, req, parts, params; owner = true)
-        elseif shared && !isempty(parts) && parts[1] == ".zemi" && hosted_request(req, hosted_slate())
+        elseif shared && !isempty(parts) && parts[1] == ".zemi" && hosted_project(kb, req) !== nothing
             hosted_response(kb, req, parts, params)
         elseif shared && parts == ["hosted", "enter"]
             hosted_enter_response(kb, req, params)

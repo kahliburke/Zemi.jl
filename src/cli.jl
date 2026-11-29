@@ -39,6 +39,10 @@ const CLI_HELP = """
     zemi token revoke NAME               take NAME's key back
     zemi token add FILE                  install a key you were sent, and share the dataset it opens
     zemi token issuer                    save the Cloudflare API token that issues keys (asked for, not echoed)
+    zemi slate hub-secret PROJECT [--out FILE]
+                                         the secret PROJECT's hosted Slate hub shares with the knowledge base
+                                         ([slate.hosted]), for its container: to FILE (readable by its owner
+                                         only), or the terminal
     zemi admin [EMAIL]...                make EMAIL an admin of the shared service: an account with it gets
                                          the role back, otherwise it is invited as one and its first sign-in
                                          makes it an admin. Alone, who can administer it
@@ -225,6 +229,19 @@ function cli(args::AbstractVector{<:AbstractString})
             println(references_report(r))
         elseif cmd == "admin"
             foreach(println, admin_cli(kb(), rest))
+        elseif cmd == "slate" && get(rest, 1, "") == "hub-secret" && length(rest) >= 2
+            c = validate(load_config())
+            project = uppercase(rest[2])
+            project in c.slate.projects || error("$project is not one of [slate.hosted] projects ($(join(c.slate.projects, ", ")))")
+            secret = slate_hub_secret(c.slate, project)
+            isempty(secret) && error("[slate.hosted] secret is not set, or its file is missing")
+            i = findfirst(==("--out"), rest)
+            if i === nothing || i == length(rest)
+                println(secret)
+            else
+                write_private(expand_home(rest[i+1]), secret * "\n")
+                println("Wrote $(project)'s hub secret to $(rest[i+1])")
+            end
         elseif cmd == "backup" && "--vectors" in rest
             c = validate(load_config())
             kb()                                                   # Qdrant, as the knowledge base reaches it

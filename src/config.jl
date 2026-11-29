@@ -588,6 +588,69 @@ end
 const DEFAULT_QDRANT = "http://localhost:6333"
 
 """
+    SlateConfig
+
+Slate notebooks in the knowledge base, `[slate]` in the config. `shared`: people write notebooks
+together in rooms the knowledge base keeps (see collab.jl), and see who is working on which.
+
+`[slate.hosted]` (see hosted_slate.jl): hubs the knowledge base hosts, one for each of `projects`
+(their keys), each in a container of its own, running only that project's notebooks. `host` names
+their hosts with `{project}` in it, the project's key in lower case (`{project}.slate.example.org`), so
+each project's notebooks have an origin of their own. `hubs` gives each project's hub its address on
+this machine (`{ WT = "http://127.0.0.1:8795" }`), where it is told whose access ended. `secret`
+(`file:<path>`, the file holding it) is the knowledge base's own: each project's hub is given a secret
+made from it for that project alone.
+"""
+Base.@kwdef struct SlateConfig
+    shared::Bool = false
+    host::String = ""
+    projects::Vector{String} = String[]
+    hubs::Dict{String,String} = Dict{String,String}()
+    secret::String = ""
+end
+
+function slate_config(t::AbstractDict; path = expand_home)
+    h = get(t, "hosted", Dict{String,Any}())
+    secret = String(get(h, "secret", ""))
+    return SlateConfig(; shared = Bool(get(t, "shared", false)), host = lowercase(strip(String(get(h, "host", "")))),
+        projects = unique(String[uppercase(strip(String(p))) for p in get(h, "projects", String[])]),
+        hubs = Dict{String,String}(uppercase(strip(String(k))) => rstrip(strip(String(v)), '/') for (k, v) in get(h, "hubs", Dict())),
+        secret = startswith(secret, "file:") ? "file:" * path(secret[6:end]) : secret)
+end
+
+"Whether the knowledge base hosts Slate hubs."
+slate_hosted(s::SlateConfig) = !isempty(s.host) && !isempty(s.projects)
+
+"The host of `project`'s hosted hub."
+slate_host(s::SlateConfig, project::AbstractString) = replace(s.host, "{project}" => lowercase(String(project)))
+
+"The hosted project whose hub is at `host`, or `nothing`."
+function slate_project_at(s::SlateConfig, host::AbstractString)
+    h = lowercase(first(split(host, ':')))
+    i = findfirst(p -> slate_host(s, p) == h, s.projects)
+    return i === nothing ? nothing : s.projects[i]
+end
+
+"The knowledge base's own secret for its hosted hubs, read from its file; `\"\"` without one."
+function slate_secret(s::SlateConfig)
+    startswith(s.secret, "file:") || return s.secret
+    f = s.secret[6:end]
+    return isfile(f) ? String(strip(read(f, String))) : ""
+end
+
+"""
+    slate_hub_secret(s, project) -> String
+
+The secret `project`'s hosted hub shares with the knowledge base: made from the knowledge base's own
+for that project alone, so one project's hub cannot pose as another's. `""` without a secret.
+"""
+function slate_hub_secret(s::SlateConfig, project::AbstractString)
+    k = slate_secret(s)
+    isempty(k) && return ""
+    return bytes2hex(SHA.hmac_sha256(Vector{UInt8}(codeunits(k)), "zemi-slate-hub:" * uppercase(String(project))))
+end
+
+"""
     Config
 
 Where the knowledge base keeps its data and which services and embedding layers it uses. Read
@@ -698,6 +761,7 @@ Base.@kwdef struct Config
     backup::BackupConfig = BackupConfig()
     dataset::DatasetConfig = DatasetConfig()
     shared::SharedConfig = SharedConfig()
+    slate::SlateConfig = SlateConfig()
     service::ServiceConfig = ServiceConfig()
     sources::Dict{String,Any} = Dict{String,Any}()
     plugins::PluginConfig = PluginConfig()
@@ -870,6 +934,7 @@ function load_config(path::AbstractString = config_path())
         backup = backup_config(get(t, "backup", Dict()); path = here),
         dataset = dataset_config(get(t, "dataset", Dict()); path = here),
         shared = shared_config(get(t, "shared", Dict()); path = here),
+        slate = slate_config(get(t, "slate", Dict()); path = here),
         service = service_config(get(t, "service", Dict())),
         sources = Dict{String,Any}(String(k) => v for (k, v) in get(t, "sources", Dict()) if v isa AbstractDict),
         plugins = (p = get(t, "plugins", Dict());
@@ -967,6 +1032,22 @@ function validate(c::Config)
                   "A shared service runs Claude or OpenCode agents")
     end
     c.ingestion_history_days >= 0 || error("[ingestion] history_days must be zero or a positive number of days")
+    sl = c.slate
+    if !isempty(sl.host) || !isempty(sl.projects)
+        slate_hosted(sl) || error("[slate.hosted] needs both a host and its projects")
+        (occursin("{project}", sl.host) || length(sl.projects) == 1) ||
+            error("[slate.hosted] host must have {project} in it, so each project's hub has a host of its own: $(repr(sl.host))")
+        for p in sl.projects
+            occursin(r"^[A-Z][A-Z0-9]{0,9}$", p) || error("[slate.hosted] projects are project keys, like WT; got $(repr(p))")
+            occursin(r"^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$", slate_host(sl, p)) ||
+                error("[slate.hosted] host must make a host name for each project, like {project}.slate.example.org; got $(repr(sl.host))")
+        end
+        for (p, a) in sl.hubs
+            p in sl.projects || error("[slate.hosted] hubs names $p, which is not one of its projects")
+            occursin(r"^https?://", a) || error("[slate.hosted] hubs.$p is the hub's address, like http://127.0.0.1:8795")
+        end
+        isempty(sl.secret) && error("[slate.hosted] needs the secret it shares with its hubs: secret = \"file:<path>\"")
+    end
     b = c.backup
     b.every_hours > 0 || error("[backup] every_hours must be more than 0, got $(b.every_hours)")
     for (k, v) in ("keep_all_hours" => b.keep_all_hours, "keep_half_daily_days" => b.keep_half_daily_days,

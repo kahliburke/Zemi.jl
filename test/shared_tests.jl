@@ -3079,7 +3079,7 @@ end
 
 @zset "writing a document together" begin
     sh = shared_config(sign_up = :open, default_role = "Reader")
-    kb = open_kb(temp_config(shared = sh, layers = Layer[]))
+    kb = open_kb(temp_config(shared = sh, layers = Layer[], slate = K.SlateConfig(shared = true)))
     K.ensure_roles!(kb)
     account(email) = (uid = K.sign_in!(kb, sh, "Campus", email; email, verified = true); K.set_roles!(kb, uid, ["Learner"]); uid)
     as(uid) = K.session_caller(kb, K.start_session!(kb, uid, sh))
@@ -3173,7 +3173,7 @@ end
 # The others in the room stay.
 @zset "losing access to a project ends a person's sockets in its rooms" begin
     sh = shared_config(sign_up = :open, default_role = "Reader")
-    kb = open_kb(temp_config(shared = sh, layers = Layer[]))
+    kb = open_kb(temp_config(shared = sh, layers = Layer[], slate = K.SlateConfig(shared = true)))
     K.ensure_roles!(kb)
     account(email) = (uid = K.sign_in!(kb, sh, "Campus", email; email, verified = true); K.set_roles!(kb, uid, ["Learner"]); uid)
     as(uid) = K.session_caller(kb, K.start_session!(kb, uid, sh))
@@ -3246,27 +3246,47 @@ end
 end
 
 @zset "a notebook hub the knowledge base hosts" begin
+    # Two hosted projects, each with a hub of its own at a host of its own. A stand-in for RF's hub hears
+    # whose access ended.
+    told = Channel{Any}(4)
+    rfhub = K.HTTP.serve!("127.0.0.1", 0) do r
+        put!(told, (K.HTTP.header(r, "X-Zemi-Hub-Secret"), r.target, K.JSON.parse(String(r.body))))
+        K.HTTP.Response(200, "{}")
+    end
     sh = shared_config(sign_up = :open, default_role = "Reader")
-    kb = open_kb(temp_config(shared = sh, layers = Layer[]))
+    slate = K.SlateConfig(; host = "{project}.slate.kb.example.org", projects = ["RF", "OT"],
+                          hubs = Dict("RF" => "http://127.0.0.1:$(K.HTTP.port(rfhub))"), secret = "s3cret")
+    kb = open_kb(temp_config(; shared = sh, layers = Layer[], slate))
     K.ensure_roles!(kb)
     account(email) = (uid = K.sign_in!(kb, sh, "Campus", email; email, verified = true); K.set_roles!(kb, uid, ["Learner"]); uid)
     ada, bea, cy = account("ada@x.org"), account("bea@x.org"), account("cy@x.org")
     K.create_project!(kb, "Reefs"; key = "RF", owner = ada, by = K.person("Ada"))
+    K.create_project!(kb, "Other"; key = "OT", owner = ada, by = K.person("Ada"))
     K.set_member!(kb, "RF", bea, "contributor")
-    host = "slate.kb.example.org"
-    withenv("ZEMI_HOSTED_SLATE" => "$host RF") do
+    host, othost = "rf.slate.kb.example.org", "ot.slate.kb.example.org"
+    @test K.slate_project_at(slate, host) == "RF" && K.slate_project_at(slate, "elsewhere.example.org") === nothing
+    rfsecret, otsecret = K.slate_hub_secret(slate, "RF"), K.slate_hub_secret(slate, "OT")
+    @test !isempty(rfsecret) && rfsecret != otsecret && rfsecret != "s3cret"
+    try
         session(uid) = K.start_session!(kb, uid, sh)
         req(method, target; host = "kb.example.org", cookie = "", headers = Pair{String,String}[], body = "") =
             K.HTTP.Request(method, target, ["Host" => host, (isempty(cookie) ? [] : ["Cookie" => cookie])..., headers...], body)
         go(r) = K.respond_service(kb, r; shared = true)
         loc(r) = K.HTTP.header(r, "Location", "")
-        # Entering, on the knowledge base's host: signed out, to sign in; not a contributor, refused; a member, a code.
-        @test startswith(loc(go(req("GET", "/hosted/enter?to=/n/x"))), "/auth/sign-in")
-        @test go(req("GET", "/hosted/enter?to=/n/x"; cookie = "kb_session=$(session(cy))")).status == 403
-        r = go(req("GET", "/hosted/enter?to=" * K.HTTP.escapeuri("https://$host/n/x"); cookie = "kb_session=$(session(bea))"))
+        # Entering, on the knowledge base's host: signed out, to sign in; a hub that is not hosted, none;
+        # not a contributor, refused; a member, a code for that project's hub.
+        to(h, path = "/n/x") = K.HTTP.escapeuri("https://$h$path")
+        @test startswith(loc(go(req("GET", "/hosted/enter?to=$(to(host))"))), "/auth/sign-in")
+        @test go(req("GET", "/hosted/enter?to=$(to("nowhere.example.org"))"; cookie = "kb_session=$(session(bea))")).status == 404
+        @test go(req("GET", "/hosted/enter?to=$(to(host))"; cookie = "kb_session=$(session(cy))")).status == 403
+        @test go(req("GET", "/hosted/enter?to=$(to(othost))"; cookie = "kb_session=$(session(bea))")).status == 403
+        r = go(req("GET", "/hosted/enter?to=$(to(host))"; cookie = "kb_session=$(session(bea))"))
         @test r.status == 302 && startswith(loc(r), "https://$host/.zemi/enter?code=")
         enter = loc(r)[length("https://$host")+1:end]
-        # Redeemed on the hub's host for its own cookie, once.
+        # A code is redeemed only on its own project's host, once, for that hub's cookie.
+        @test go(req("GET", enter; host = othost)).status == 400
+        r2 = go(req("GET", "/hosted/enter?to=$(to(host))"; cookie = "kb_session=$(session(bea))"))
+        enter = loc(r2)[length("https://$host")+1:end]
         r = go(req("GET", enter; host))
         @test r.status == 302 && loc(r) == "/n/x"
         hosted = first(split(K.HTTP.header(r, "Set-Cookie"), ';'))
@@ -3278,6 +3298,8 @@ end
         page = go(req("GET", "/.zemi/check"; host, headers = ["Accept" => "text/html", "X-Forwarded-Uri" => "/n/x"]))
         @test page.status == 302 && occursin("/hosted/enter?to=", loc(page))
         @test go(req("GET", "/.zemi/check"; host)).status == 401
+        # RF's cookie does not open OT's hub.
+        @test go(req("GET", "/.zemi/check"; host = othost, cookie = hosted)).status == 401
         # The knowledge base's own session does not open the hub, nor the hub's cookie the knowledge base.
         @test go(req("GET", "/.zemi/check"; host, cookie = "kb_session=$(session(bea))")).status == 401
         @test K.shared_caller(kb, req("GET", "/api/projects"; cookie = hosted)).via == :anonymous
@@ -3287,46 +3309,53 @@ end
         @test t.status == 200 && j["room"] == "RF/doc-1" && j["project"] == "RF" && length(j["ticket"]) == 48
         @test endswith(j["ws"], "/api/collab?ticket=" * j["ticket"])
         @test go(req("POST", "/.zemi/ticket"; host, cookie = hosted, headers = ["Origin" => "https://evil.example"], body = "{}")).status == 403
-        # The hub itself, with the secret the two share: a ticket to a room as the project's server, its key
-        # vouched for there from then on; nothing without the secret, and no other project's rooms.
-        withenv("ZEMI_HOSTED_SLATE_SECRET" => "s3cret") do
-            hk = "H"^40
-            ask(secret) = go(req("POST", "/.zemi/hub-ticket"; host, headers = ["X-Zemi-Hub-Secret" => secret],
-                                 body = """{"document":"doc-1","hub_key":"$hk"}"""))
-            @test ask("nope").status == 403
-            @test isempty(K.HOSTED_HUB_KEY[])
-            r = ask("s3cret")
-            j = K.JSON.parse(String(r.body))
-            @test r.status == 200 && j["room"] == "RF/doc-1" && j["name"] == "RF server"
-            @test any(k -> k["key"] == hk && k["label"] == "server", j["hub_keys"])
-            @test K.collab_admit(kb, j["ticket"]) !== nothing
-            keys = K.JSON.parse(String(go(req("GET", "/.zemi/hub-keys"; host, headers = ["X-Zemi-Hub-Secret" => "s3cret"])).body))["keys"]
-            @test any(k -> k["key"] == hk && k["name"] == "RF server", keys)
-            @test any(k -> k.key == hk, K.room_hub_keys(kb, "RF"))
-            @test go(req("GET", "/.zemi/hub-keys"; host)).status == 403
-            @test_throws ErrorException K.collab_ticket!(kb, K.hosted_server("RF"), "OTHER", "doc-1")
-            K.HOSTED_HUB_KEY[] = ""
-        end
-        # Taken off the project, the cookie no longer passes the check, the session is gone, and the hub
-        # is told, with the secret the two share, to close the person's sockets.
-        told = Channel{Any}(4)
-        hub = K.HTTP.serve!("127.0.0.1", 0) do r
-            put!(told, (K.HTTP.header(r, "X-Zemi-Hub-Secret"), r.target, K.JSON.parse(String(r.body))))
-            K.HTTP.Response(200, "{}")
-        end
-        try
-            withenv("ZEMI_HOSTED_SLATE_HUB" => "http://127.0.0.1:$(K.HTTP.port(hub))", "ZEMI_HOSTED_SLATE_SECRET" => "s3cret") do
-                K.set_member!(kb, "RF", bea, "")
-                @test go(req("GET", "/.zemi/check"; host, cookie = hosted)).status == 401
-                @test all(s -> s.user_id != bea, values(K.HOSTED_SESSIONS))
-                @test timedwait(() -> isready(told), 10.0) == :ok
-                @test take!(told) == ("s3cret", "/api/collab/access-ended", Dict("users" => [string(bea)]))
-            end
-        finally
-            close(hub)
-        end
-        # On another host, `/.zemi/` is not the hub's.
+        # The hub itself, with its own secret: a ticket to a room as the project's server, its key vouched
+        # for there from then on. Nothing without the secret, nor with another project's, nor for another
+        # project's rooms.
+        hk = "H"^40
+        ask(secret; on = host) = go(req("POST", "/.zemi/hub-ticket"; host = on, headers = ["X-Zemi-Hub-Secret" => secret],
+                                        body = """{"document":"doc-1","hub_key":"$hk"}"""))
+        @test ask("nope").status == 403
+        @test ask("s3cret").status == 403                  # the knowledge base's own secret is not a hub's
+        @test ask(rfsecret; on = othost).status == 403     # nor is RF's hub OT's
+        @test isempty(K.HOSTED_HUB_KEYS)
+        r = ask(rfsecret)
+        j = K.JSON.parse(String(r.body))
+        @test r.status == 200 && j["room"] == "RF/doc-1" && j["name"] == "RF server"
+        @test any(k -> k["key"] == hk && k["label"] == "server", j["hub_keys"])
+        @test K.collab_admit(kb, j["ticket"]) !== nothing
+        keys = K.JSON.parse(String(go(req("GET", "/.zemi/hub-keys"; host, headers = ["X-Zemi-Hub-Secret" => rfsecret])).body))["keys"]
+        @test any(k -> k["key"] == hk && k["name"] == "RF server", keys)
+        @test any(k -> k.key == hk, K.room_hub_keys(kb, "RF")) && !any(k -> k.key == hk, K.room_hub_keys(kb, "OT"))
+        @test go(req("GET", "/.zemi/hub-keys"; host)).status == 403
+        @test_throws ErrorException K.collab_ticket!(kb, K.hosted_server("RF"), "OT", "doc-1")
+        empty!(K.HOSTED_HUB_KEYS)
+        # Taken off the project, the cookie no longer passes the check, the session is gone, and RF's hub
+        # is told, with its own secret, to close the person's sockets.
+        K.set_member!(kb, "RF", bea, "")
+        @test go(req("GET", "/.zemi/check"; host, cookie = hosted)).status == 401
+        @test all(s -> s.user_id != bea, values(K.HOSTED_SESSIONS))
+        @test timedwait(() -> isready(told), 10.0) == :ok
+        @test take!(told) == (rfsecret, "/api/collab/access-ended", Dict("users" => [string(bea)]))
+        # On another host, `/.zemi/` is not a hub's.
         @test go(req("GET", "/.zemi/check"; cookie = hosted)).status != 200
+    finally
+        close(rfhub)
+        close(kb)
     end
-    close(kb)
+end
+
+@zset "the [slate] section of the config" begin
+    @test !K.slate_hosted(K.slate_config(Dict{String,Any}()))
+    s = K.slate_config(Dict{String,Any}("shared" => true, "hosted" => Dict{String,Any}("host" => "{project}.Slate.example.org",
+        "projects" => ["wt", "POK"], "hubs" => Dict("wt" => "http://127.0.0.1:8795/"), "secret" => "file:/tmp/x")))
+    @test s.shared && K.slate_hosted(s) && s.projects == ["WT", "POK"] && s.hubs == Dict("WT" => "http://127.0.0.1:8795")
+    @test K.slate_host(s, "POK") == "pok.slate.example.org"
+    bad(sl) = try K.validate(Config(; slate = sl)); false catch e; e isa ErrorException end
+    @test bad(K.SlateConfig(; host = "{project}.slate.example.org", projects = String[], secret = "x"))
+    @test bad(K.SlateConfig(; host = "slate.example.org", projects = ["WT", "POK"], secret = "x"))   # one host for two
+    @test bad(K.SlateConfig(; host = "{project}.slate.example.org", projects = ["WT"]))            # no secret
+    @test bad(K.SlateConfig(; host = "{project}.slate.example.org", projects = ["WT"], secret = "x", hubs = Dict("XX" => "http://a")))
+    @test !bad(K.SlateConfig(; host = "{project}.slate.example.org", projects = ["WT", "POK"], secret = "x",
+                             hubs = Dict("WT" => "http://127.0.0.1:8795")))
 end

@@ -5,6 +5,9 @@
 # for on its behalf, so no key reaches the page. A ticket admits to one room, and whoever it was made
 # for must still reach the room's project each time it is used.
 
+"Whether people write notebooks together here: `[slate] shared`, or hosted notebooks."
+collab_on(kb::KB) = kb.config.slate.shared || slate_hosted(kb.config.slate)
+
 "A room's name: the project's key and the document's id, `KEY/doc-id`."
 collab_room(project::AbstractString, document::AbstractString) = uppercase(strip(project)) * "/" * strip(document)
 
@@ -51,6 +54,7 @@ contributor: `(; ticket, room, path, expires, name, rooms)`, `path` the WebSocke
 someone in them (see [`collab_rooms`](@ref)), so a copy whose document id differs is noticed.
 """
 function collab_ticket!(kb::KB, caller::Caller, project::AbstractString, document::AbstractString)
+    collab_on(kb) || error("Writing notebooks together is not turned on here ([slate] shared)")
     key = caller.via == :hosted_hub ? (collab_reaches(kb, caller, project) ? uppercase(strip(project)) : error("Not this project's server")) :
           need_project!(kb, caller, project, CONTRIBUTE)
     doc = strip(document)
@@ -213,9 +217,9 @@ end
 
 "Whether `caller`, as they are now, may write in `project`'s rooms."
 function collab_reaches(kb::KB, caller::Caller, project::AbstractString)
-    if caller.via == :hosted_hub                # the hosted hub, while it is configured for the project
-        h = hosted_slate()
-        return h !== nothing && h.project == uppercase(strip(project))
+    if caller.via == :hosted_hub                # a project's hosted hub, in its own project while it is hosted
+        key = uppercase(strip(project))
+        return caller.projects !== nothing && key in caller.projects && hosted_for(kb, key)
     end
     return project_access(kb, current_caller(kb, caller), project) >= CONTRIBUTE
 end
@@ -277,7 +281,7 @@ function access_changed!(kb::KB)
         @warn "Ending the connections of people who lost access failed" exception = e
         return nothing
     end
-    isempty(ended) || hosted_access_ended(ended)
+    isempty(ended) || hosted_access_ended(kb, ended)
     return nothing
 end
 
@@ -344,7 +348,7 @@ end
     room_hub_keys(kb, project) -> Vector{NamedTuple}
 
 The hub keys that count in `project`'s rooms: those not revoked, of people who may contribute to the
-project now, and the hosted hub's when it is the project's (`user_id` 0). `(; key, name, label, user_id)` each.
+project now, and the project's hosted hub's when it has one (`user_id` 0). `(; key, name, label, user_id)` each.
 """
 function room_hub_keys(kb::KB, project::AbstractString)
     out = NamedTuple[]
@@ -355,10 +359,10 @@ function room_hub_keys(kb::KB, project::AbstractString)
         push!(out, (; key = String(r.key), name = isempty(r.name) ? String(r.email) : String(r.name),
                       label = String(r.label), user_id = Int(r.user_id)))
     end
-    # The hosted hub, when it is the project's: the project's server.
-    h, key = hosted_slate(), HOSTED_HUB_KEY[]
-    h !== nothing && h.project == uppercase(strip(project)) && !isempty(key) &&
-        push!(out, (; key, name = hosted_server(h.project).name, label = "server", user_id = 0))
+    # The project's hosted hub, when it has one: the project's server.
+    p = uppercase(strip(project))
+    key = lock(() -> get(HOSTED_HUB_KEYS, p, ""), HOSTED_LOCK)
+    hosted_for(kb, p) && !isempty(key) && push!(out, (; key, name = hosted_server(p).name, label = "server", user_id = 0))
     return out
 end
 
