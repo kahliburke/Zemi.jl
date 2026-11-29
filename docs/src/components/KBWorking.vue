@@ -61,6 +61,9 @@ async function ask(c: Card) {
     })
   } catch (e: any) { asks.value[c.room] = 'error'; askError.value[c.room] = e.message ?? String(e) }
 }
+// What the visitor's ask says while it is not a yes (a yes opens the notebook instead).
+const askText = (c: Card) => ({ waiting: 'Asked; waiting for an answer…', no: 'Not this time.', gone: 'Nobody answered.',
+                                yes: '', error: askError.value[c.room] ?? '' } as Record<string, string>)[asks.value[c.room] ?? ''] ?? ''
 // Whether the visitor may open the notebook now: it is open, or they asked and were let in.
 const mayOpen = (c: Card) => c.drop_in === 'open' || asks.value[c.room] === 'yes'
 
@@ -109,8 +112,7 @@ const working = computed(() => cards.value.reduce((n, c) => n + c.people.length 
                   </template>
                 </template>
                 <button v-else-if="!asks[c.room]" class="kb-primary kbw-join" @click="ask(c)">Ask to join</button>
-                <span v-else class="kb-dim kbw-asked">{{ { waiting: 'Asked; waiting for an answer…', no: 'Not this time.',
-                  gone: 'Nobody answered.', error: askError[c.room] }[asks[c.room]] }}</span>
+                <span v-else class="kb-dim kbw-asked">{{ askText(c) }}</span>
               </div>
             </div>
           </article>
