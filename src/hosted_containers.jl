@@ -27,7 +27,7 @@ docker(args...) = DOCKER[](String[string(a) for a in args])
 "What the hub at `address` says of its notebooks, or `nothing` when it does not answer."
 function _hub_answers_http(address::AbstractString)
     r = try
-        HTTP.get(address * "/api/hosted/notebooks"; readtimeout = 3, connect_timeout = 2, retry = false, status_exception = false)
+        HTTP.get(address * "/api/hosted/notebooks"; request_timeout = 3, connect_timeout = 2, retry = false, status_exception = false)
     catch
         nothing
     end
