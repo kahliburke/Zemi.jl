@@ -5,9 +5,10 @@ rem   install.bat               the released Zemi
 rem   install.bat BRANCH        Zemi from a branch of github.com/kahliburke/Zemi.jl
 rem   install.bat C:\path\Zemi  Zemi from a checkout on this machine
 rem
-rem Each part is skipped where this account already has it: Julia, Ollama (search by meaning), Git
-rem and Claude Code (agents that summarize), then Kaimon and Zemi, with Kaimon set up to run Zemi:
-rem the questions of its first run answered for one person's machine.
+rem Each of these is skipped where this account already has it: Julia, Ollama (search by meaning),
+rem Git and Claude Code (agents that summarize). Kaimon and Zemi are installed or updated to their
+rem latest releases (Zemi as named, when a branch or checkout is given), and Kaimon sets itself up to
+rem run Zemi on one person's machine.
 rem Programs go in %LOCALAPPDATA%\Programs, and their folders on this account's PATH.
 rem The rest of this file is PowerShell, run as a command rather than a script file, which policies
 rem against running scripts leave alone.
@@ -123,59 +124,41 @@ if (Have claude) { Write-Host "Found $((Get-Command claude).Source)" } else {
 Step 'Kaimon and Zemi'
 Add-Path (Join-Path $HOME '.julia\bin')
 $source = $env:ZEMI_SOURCE
-$zemi = if (-not $source) { 'Pkg.Apps.add("Zemi")' }
+$zemi = if (-not $source) { 'Pkg.Apps.add("Zemi"); Pkg.Apps.update("Zemi")' }
         elseif (Test-Path $source) { "Pkg.Apps.develop(path = raw`"$((Resolve-Path $source).Path)`")" }
         else { "Pkg.Apps.add(PackageSpec(url = `"https://github.com/kahliburke/Zemi.jl`", rev = raw`"$source`"))" }
 $script = Join-Path $Work 'apps.jl'
-Set-Content $script "using Pkg`nPkg.Apps.add(`"Kaimon`")`n$zemi`n"
+# Kaimon, and Zemi unless a source is named, at their latest releases: installs already here are
+# brought up to them.
+Set-Content $script "using Pkg`nPkg.Apps.add(`"Kaimon`")`nPkg.Apps.update(`"Kaimon`")`n$zemi`n"
 & julia $script
 if ($LASTEXITCODE -ne 0) { throw "Installing Kaimon and Zemi failed" }
 $Done += 'Kaimon', 'Zemi'
 
 Step 'Kaimon settings'
-# The answers to Kaimon's first-run setup, for one person on their own machine: only this account's
-# programs reach it, with no keys; it searches code through Ollama, with the model Zemi uses, and a
-# Qdrant it runs; Claude Code reaches its tools, the knowledge base's among them. A Kaimon that sets
-# itself up so does it; an older one is set up here. Settings already there are left as they are.
+# Kaimon sets itself up for one person on their own machine: only this account's programs reach it,
+# with no keys; it searches code through Ollama, with the model Zemi uses, and a Qdrant it runs;
+# Claude Code reaches its tools, the knowledge base's among them. Settings already there are kept.
 $help = & cmd /c 'kaimon --help 2>&1' | Out-String
-if ($help -match '--setup-defaults') {
-    & cmd /c 'kaimon --setup-defaults --embedding-model qwen3-embedding:4b'
-    if ($LASTEXITCODE -ne 0) { throw 'Setting Kaimon up failed' }
-} else {
-    $settings = Join-Path $env:APPDATA 'Kaimon\config.json'
-    if (Test-Path $settings) { Write-Host "Found $settings" } else {
-        New-Item -ItemType Directory -Force (Split-Path $settings) | Out-Null
-        $json = [ordered]@{
-            mode = 'lax'; api_keys = @(); allowed_ips = @('127.0.0.1', '::1'); port = 2828
-            created_at = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds(); editor = 'vscode'
-            gate_setup_version = 1                               # other Julia sessions are left alone
-        } | ConvertTo-Json
-        [IO.File]::WriteAllText($settings, $json)                # UTF-8 without a byte order mark
-        Write-Host "Wrote $settings"
-    }
-    # Code search through Ollama with the model Zemi uses, so one model serves both.
-    $search = Join-Path (Split-Path $settings) 'search.json'
-    if (Test-Path $search) { Write-Host "Found $search" } else {
-        $json = [ordered]@{ version = 1; projects = @{}; embedding_model = 'qwen3-embedding:4b'; embedding = @{ backend = 'ollama' } } | ConvertTo-Json
-        [IO.File]::WriteAllText($search, $json)
-        Write-Host "Wrote $search"
-    }
-    # Qdrant, where Kaimon runs it from, installed as Kaimon installs it.
-    $script = Join-Path $Work 'qdrant.jl'
-    Set-Content $script 'import Kaimon; Kaimon.managed_qdrant_installed() || run(Kaimon.qdrant_install_command())'
-    & julia --startup-file=no "--project=$(Join-Path $HOME '.julia\environments\apps\Kaimon')" $script
-    if ($LASTEXITCODE -ne 0) { throw "Installing Qdrant for Kaimon failed" }
-    # Claude Code reaches Kaimon's tools, and the knowledge base's among them, at Kaimon's address: with
-    # no key while Kaimon takes none from this machine's programs.
-    $kaimon = Get-Content -Raw $settings | ConvertFrom-Json
-    if ($kaimon.mode -eq 'lax' -and (Have claude)) {
-        & cmd /c 'claude mcp get kaimon >nul 2>&1'
-        if ($LASTEXITCODE -ne 0) {
-            & cmd /c "claude mcp add --scope user --transport http kaimon http://localhost:$($kaimon.port)/mcp 2>&1"
-            if ($LASTEXITCODE -ne 0) { throw 'Connecting Claude Code to Kaimon failed' }
-        }
-    }
+if ($help -notmatch '--setup-defaults') {
+    throw "The Kaimon installed can't set itself up (it is older than 2.15). Update it with: julia -e 'using Pkg; Pkg.Apps.update(`"Kaimon`")', then run this again."
 }
+& cmd /c 'kaimon --setup-defaults --embedding-model qwen3-embedding:4b'
+if ($LASTEXITCODE -ne 0) { throw 'Setting Kaimon up failed' }
+# A KaimonGate added to Julia's global environment, which connects every REPL to Kaimon, is updated as
+# Kaimon offers when started by hand. A dev or path install is left as it is.
+Remove-Item Env:JULIA_PROJECT, Env:JULIA_LOAD_PATH -ErrorAction SilentlyContinue
+$script = Join-Path $Work 'gate.jl'
+Set-Content $script @'
+using Pkg
+g = get(Pkg.dependencies(), Base.UUID("5ee84a8c-75bd-412f-a7b8-4e6463aa635f"), nothing)
+if g !== nothing && g.is_direct_dep && !g.is_tracking_path
+    try Pkg.update("KaimonGate") catch e
+        @warn "KaimonGate in the global environment was not updated: run ]update KaimonGate there" exception = e
+    end
+end
+'@
+& julia --startup-file=no $script
 & zemi kaimon
 if ($LASTEXITCODE -ne 0) { throw "Adding Zemi to Kaimon failed" }
 

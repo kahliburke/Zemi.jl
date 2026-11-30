@@ -8396,8 +8396,8 @@ end
 end
 
 @zset "the personal installers agree" begin
-    # The Windows and the macOS/Linux installers pull the embedding model Zemi's default layers use, set
-    # Kaimon's code search to it, and answer Kaimon's first run alike.
+    # The Windows and the macOS/Linux installers pull the embedding model Zemi's default layers use, bring
+    # Kaimon up to its latest release, and have it set itself up with that model.
     kaimon = Base.require(Base.PkgId(Base.UUID("d3856c55-31fd-4246-b7e8-380411123c01"), "Kaimon"))
     bat = read(joinpath(pkgdir(K), "deploy", "windows", "install.bat"), String)
     sh = read(joinpath(pkgdir(K), "deploy", "install-personal.sh"), String)
@@ -8405,18 +8405,16 @@ end
     pulled_sh = split(match(r"for model in ([^;]*); do ollama pull", sh).captures[1])
     wanted = unique(l.model for l in K.default_layers())
     @test Set(pulled_bat) == Set(pulled_sh) == Set(wanted)
-    @test occursin("embedding_model = '$(only(wanted))'", bat) && occursin("\"embedding_model\": \"$(only(wanted))\"", sh)
-    @test occursin("backend = 'ollama'", bat) && occursin("{\"backend\": \"ollama\"}", sh)
-    # The same first-run answers: lax, this machine only, Kaimon's port, the gate setup done.
-    @test occursin("mode = 'lax'", bat) && occursin("\"mode\": \"lax\"", sh)
-    @test occursin("allowed_ips = @('127.0.0.1', '::1')", bat) && occursin("\"allowed_ips\": [\"127.0.0.1\", \"::1\"]", sh)
-    @test occursin("port = 2828", bat) && occursin("\"port\": 2828", sh)
-    v = kaimon.GATE_SETUP_VERSION
-    @test occursin("gate_setup_version = $v", bat) && occursin("\"gate_setup_version\": $v", sh)
-    @test occursin("http://localhost:\$(\$kaimon.port)/mcp", bat) && occursin("http://localhost:\${port:-2828}/mcp", sh)
-    # A Kaimon that sets itself up is asked to, with the same model; the answers above are for older ones.
+    @test occursin("Pkg.Apps.update(`\"Kaimon`\")", bat) && occursin("Pkg.Apps.update(\"Kaimon\")", sh)
     @test occursin("'kaimon --setup-defaults --embedding-model $(only(wanted))'", bat) &&
           occursin("\"\$kaimon\" --setup-defaults --embedding-model $(only(wanted))", sh)
+    # Kaimon has what the installers ask of it.
+    @test hasmethod(kaimon.setup_defaults!, Tuple{}, (:embedding_model,))
+    # A KaimonGate in the global environment is updated by both, unless it is a dev or path install.
+    gate = string(Base.PkgId(kaimon.KaimonGate).uuid)
+    for f in (bat, sh)
+        @test occursin("Base.UUID(\"$gate\")", f) && occursin("!g.is_tracking_path", f) && occursin("Pkg.update(\"KaimonGate\")", f)
+    end
 end
 
 @zset "persistent ingestion history" begin
