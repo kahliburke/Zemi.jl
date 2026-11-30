@@ -2304,6 +2304,63 @@ end
     end
 end
 
+@zset "exporting documents, their links and a project's findings for tools outside Zemi" begin
+    qdrant, colls, qport = standin_qdrant()
+    saved = qdrant_state()
+    K.Qdrant.use!("http://127.0.0.1:$qport")
+    try
+        layer = Layer(; name = "chunk-t", model = "m", unit = :chunk)
+        kb = open_kb(temp_config(qdrant_url = "http://127.0.0.1:$qport", layers = [layer]))
+        add_papers!(kb, ["2609.00001", "2609.00002"])
+        head(t) = K.Piece(:heading, 1, (0.0, 0.0, 0.0, 0.0), t, 1, 1, "")
+        body(t) = K.Piece(:paragraph, 1, (0.0, 0.0, 0.0, 0.0), t, 1, 0, "")
+        K.store_parse!(kb, "2609.00001", K.ParsedPaper(1, [head("1. Body"), body("Corals feed on plankton at night.")],
+                                                       [K.Section(1, 1, "1", "1. Body", "1. Body", 1, 1)]))
+        p1, p2 = K.paper_id(kb, "2609.00001"), K.paper_id(kb, "2609.00002")
+        coll = K.ensure_layer!(kb, layer, 3)
+        units = K.units(kb, layer, "2609.00001")
+        ids = [K.point_id(layer.name, u.key) for u in units]
+        K.upsert_vectors!(coll, ids, [Float32[0.5, -0.25, 1.0] for _ in units], [merge(u.payload, Dict("unit" => u.key)) for u in units])
+        for (u, id) in zip(units, ids)
+            K.execute!(kb, "INSERT INTO embeddings VALUES (?, ?, ?, ?, ?, ?)", (layer.name, u.key, p1, K.text_sha(u.text), id, K.now_iso()))
+        end
+        K.execute!(kb, "INSERT INTO document_links (from_id, to_id, kind) VALUES (?, ?, 'cites')", (p2, p1))
+        K.execute!(kb, "INSERT INTO papers (doc_id, title, added_at, kind) VALUES ('doc-private', 'Mine', ?, 'paper')", (K.now_iso(),))
+        ada = K.person("Ada")
+        K.create_project!(kb, "Reefs"; key = "RF", by = ada)
+        ref = K.create_finding!(kb, "RF", "Corals feed at night."; body = "From the field notes.",
+                                evidence = [(; kind = "paper", target = "2609.00001", excerpt = "Corals feed on plankton at night.", page = 1)], by = ada)
+
+        dir = mktempdir()
+        r = K.export_folder!(kb, dir; findings = ["rf"])
+        @test r == (; documents = 2, incomplete = String[], links = 1, findings = 1)     # the unshared upload stays home
+        m = K.JSON.parsefile(joinpath(dir, "streams", "export.json"))
+        @test sort(collect(keys(m["documents"]))) == ["2609.00001", "2609.00002"] && m["dims"] == Dict("chunk-t" => 3)
+        @test isfile(joinpath(dir, "profile.json"))
+        object(dir_, hash) = K.JSON.parse(String(K.gunzip(read(joinpath(dir, dir_, hash * ".json.gz")))))
+        doc = object("docs", m["documents"]["2609.00001"]["hash"])
+        @test doc["chunks"][1]["text"] == "Corals feed on plankton at night." && length(doc["embeddings"]) == length(units)
+        @test isfile(joinpath(dir, "docs", m["documents"]["2609.00001"]["hash"] * ".vec.gz"))
+        @test object("links", m["links"]) == [Dict("from" => "2609.00002", "to" => "2609.00001", "kind" => "cites")]
+        f = only(object("findings", m["findings"]))
+        @test f["ref"] == ref && f["claim"] == "Corals feed at night." && f["status"] == "draft"
+        @test only(f["evidence"])["target"] == "2609.00001" && only(f["evidence"])["relation"] == "supports" && only(f["evidence"])["page"] == 1
+        # Chosen documents only, and no findings unless asked for.
+        one = mktempdir()
+        @test K.export_folder!(kb, one; ids = ["2609.00002"]) == (; documents = 1, incomplete = String[], links = 1, findings = 0)
+        @test K.JSON.parsefile(joinpath(one, "streams", "export.json"))["findings"] === nothing
+        @test_throws ErrorException K.export_folder!(kb, mktempdir(); ids = ["2609.99999"])
+        # A vector Qdrant lost: the document is written without it, and the knowledge base keeps its record.
+        pop!(colls[coll], string(first(ids)))
+        @test K.export_folder!(kb, mktempdir(); ids = ["2609.00001"]).incomplete == ["2609.00001"]
+        @test K.scalar(kb, "SELECT count(*) FROM embeddings WHERE point_id = ?", (first(ids),)) == 1
+        close(kb)
+    finally
+        restore_qdrant!(saved)
+        close(qdrant)
+    end
+end
+
 @zset "streams: several members publishing to one dataset" begin
     s = Summarizer(; name = "sum", url = "http://127.0.0.1:1", model = "m")
     member(role, stream = ""; summarizer = "sum") = open_kb(temp_config(; layers = Layer[], summarizers = [s, Summarizer(; name = "other", url = "http://127.0.0.1:1", model = "o")],

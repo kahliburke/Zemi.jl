@@ -97,15 +97,15 @@ end
 rows_as_dicts(rows) = [Dict{String,Any}(String(k) => v for (k, v) in pairs(r)) for r in rows]
 
 """
-    export_document(kb, doc_id) -> (doc, vectors, lost)
+    export_document(kb, doc_id; forget = true) -> (doc, vectors, lost)
 
 A document's data for publishing: its record, mentions, parse, summaries by the configured
 summarizer and by those its summary layers embed, classification, and its vectors in the layers ingesting keeps, as a Dict and the
 vectors' bytes (half precision, in the order `doc["embeddings"]` lists them). `lost` counts the
-vectors recorded that Qdrant no longer has, which are left out (and forgotten, see
+vectors recorded that Qdrant no longer has, which are left out (and, with `forget`, forgotten, see
 [`forget_lost_vectors!`](@ref)).
 """
-function export_document(kb::KB, doc_id::AbstractString)
+function export_document(kb::KB, doc_id::AbstractString; forget::Bool = true)
     p = paper_row(kb, doc_id)
     pid = p.id
     paper = Dict{String,Any}(k => getproperty(p, Symbol(k)) for k in
@@ -126,7 +126,7 @@ function export_document(kb::KB, doc_id::AbstractString)
         got = fetch_vectors(collection_name(kb.config, l), [r.point_id for r in rows])
         missing_points = [r.point_id for r in rows if !haskey(got, r.point_id)]
         lost += length(missing_points)
-        forget_lost_vectors!(kb, l.name, missing_points)
+        forget && forget_lost_vectors!(kb, l.name, missing_points)
         for r in rows
             haskey(got, r.point_id) || continue
             vector, payload = got[r.point_id]
@@ -478,6 +478,11 @@ function publish_dataset!(kb::KB; store::DatasetStore = dataset_store(kb.config)
         get(published, "landscape", nothing) == landscape ||
             write_object!(store, "landscape/$landscape.json.gz", gzip(map_json))
     end
+    # The links Zemi has read between the stream's documents, for those who read the dataset without Zemi
+    # (a Zemi that imports it reads them again from the documents).
+    linked = Vector{UInt8}(JSON.json(document_links(kb, sort!(collect(keys(documents))))))
+    links = bytes2hex(sha256(linked))
+    get(published, "links", nothing) == links || write_object!(store, "links/$links.json.gz", gzip(linked))
     # So do the papers of the day: their analyses as one object, each figure as one of its own, both
     # under their contents' hashes, so a figure is uploaded once.
     daily = nothing
@@ -502,7 +507,7 @@ function publish_dataset!(kb::KB; store::DatasetStore = dataset_store(kb.config)
     # the stream, or publishes it, compares with what it last took (see `pull!`).
     manifest = Dict("format" => DATASET_FORMAT, "stream" => stream, "id" => string(uuid4()), "published_at" => at, "schema" => schema_version(),
         "dims" => Dict(l.name => dims[l.name] for l in ingest_layers(kb.config) if haskey(dims, l.name)),
-        "documents" => documents, "content" => content, "landscape" => landscape, "daily" => daily,
+        "documents" => documents, "content" => content, "landscape" => landscape, "links" => links, "daily" => daily,
         "notebooks" => parts.notebooks, "site" => parts.site)
     m = Vector{UInt8}(JSON.json(manifest))
     write_object!(store, "history/$stream/$(replace(at, r"[:-]" => "")).json", m; content_type = "application/json")
@@ -1030,4 +1035,90 @@ function start_autosync!(kb::KB)
             @error "Autosync failed" exception = (e, catch_backtrace())
         end
     end
+end
+
+# ── A dataset for tools outside Zemi ──────────────────────────────────────────────────────────────
+# The documents of a knowledge base written to a folder in the dataset's layout, for a tool that reads
+# them without Zemi (an atlas of the papers, an analysis in a notebook): with them, the links between
+# them Zemi has read, and the findings of the projects asked for, with the evidence each rests on.
+
+"""
+    document_links(kb, ids) -> Vector{Dict}
+
+The links Zemi has read from documents `ids` to other documents (see `GRAPH_LINKS`): each
+`(from, to, kind)`, by the documents' ids, `kind` `cites` (a paper's reference list names the other)
+or `refers` (a record's `@` reference), and so on.
+"""
+function document_links(kb::KB, ids)
+    isempty(ids) && return Dict{String,Any}[]
+    rows = query(kb, """SELECT a.doc_id AS src, b.doc_id AS dst, l.kind FROM document_links l JOIN papers a ON a.id = l.from_id
+                        JOIN papers b ON b.id = l.to_id WHERE a.doc_id IN ($(in_marks(length(ids)))) ORDER BY a.doc_id, b.doc_id, l.kind""",
+                 Tuple(ids))
+    return [Dict{String,Any}("from" => String(r.src), "to" => String(r.dst), "kind" => String(r.kind)) for r in rows]
+end
+
+"""
+    export_findings(kb, projects) -> Vector{Dict}
+
+The findings of `projects` (keys) not archived, each with its reference, claim, write-up, status (and
+who set it, and why), when it was made and changed, and its evidence: each piece's kind, target,
+relation (`supports`, `contradicts`, `builds_on`), the excerpt quoted and its page, and its note.
+"""
+function export_findings(kb::KB, projects)
+    out = Dict{String,Any}[]
+    for key in projects, f in findings(kb; project = key)
+        full = finding(kb, f.ref)
+        push!(out, Dict{String,Any}("ref" => f.ref, "project" => f.project, "claim" => f.claim, "body" => f.body, "status" => f.status,
+            "status_reason" => f.status_reason, "status_by" => f.status_by, "created_at" => f.created_at, "updated_at" => f.updated_at,
+            "evidence" => [Dict{String,Any}("kind" => e.kind, "target" => e.target, "relation" => e.relation, "excerpt" => e.excerpt,
+                                            "page" => e.page, "note" => e.note, "detail" => e.detail) for e in full.evidence]))
+    end
+    return out
+end
+
+"""
+    export_folder!(kb, folder; ids = nothing, findings = String[], stream = "export", progress) -> NamedTuple
+
+Write documents `ids` (every publishable one, see [`publishable`](@ref), when not given) to `folder`
+as a stream of a dataset, in the layout [`publish!`](@ref) writes, for tools that read it without
+Zemi: `profile.json`, `streams/<stream>.json`, and each document's data and vectors under `docs/`.
+The stream also names `links/<hash>.json.gz`, the links between documents Zemi has read (see
+[`document_links`](@ref)), and, for the projects `findings` names, `findings/<hash>.json.gz`, their
+findings (see [`export_findings`](@ref)). Only reads the knowledge base. Returns
+`(; documents, incomplete, links, findings)`, `incomplete` the documents some of whose vectors
+Qdrant no longer has, written without them.
+"""
+function export_folder!(kb::KB, folder::AbstractString; ids = nothing, findings = String[], stream::AbstractString = "export",
+                        progress = msg -> nothing)
+    store = DirStore(folder)
+    ids = ids === nothing ? [String(r.doc_id) for r in query(kb, "SELECT doc_id FROM papers ORDER BY doc_id") if publishable(kb, r.doc_id)] :
+                            [String(i) for i in ids]
+    for id in ids
+        ismissing(paper_id(kb, id)) && error("No document $id in this knowledge base")
+    end
+    at = now_iso()
+    documents, incomplete = Dict{String,Any}(), String[]
+    for (i, id) in enumerate(ids)
+        doc, vectors, lost = export_document(kb, id; forget = false)
+        lost > 0 && push!(incomplete, id)
+        json = Vector{UInt8}(JSON.json(doc))
+        hash = bytes2hex(sha256(json))
+        isempty(vectors) || write_object!(store, "docs/$hash.vec.gz", gzip(vectors))
+        write_object!(store, "docs/$hash.json.gz", gzip(json))
+        documents[id] = Dict("hash" => hash, "kind" => doc["paper"]["kind"], "title" => doc["paper"]["title"],
+                             "version" => something(doc["paper"]["version"], ""), "vectors" => !isempty(vectors),
+                             "complete" => completeness(doc), "at" => at)
+        progress("Exporting [$i/$(length(ids))] $id")
+    end
+    object(dir, x) = (b = Vector{UInt8}(JSON.json(x)); h = bytes2hex(sha256(b)); write_object!(store, "$dir/$h.json.gz", gzip(b)); h)
+    links = document_links(kb, ids)
+    found = isempty(findings) ? Dict{String,Any}[] : export_findings(kb, uppercase.(strip.(findings)))
+    dims = Dict(r.name => r.dim for r in query(kb, "SELECT name, dim FROM layers"))
+    write_object!(store, "profile.json", Vector{UInt8}(JSON.json(dataset_profile(kb.config))); content_type = "application/json")
+    manifest = Dict("format" => DATASET_FORMAT, "stream" => stream, "id" => string(uuid4()), "published_at" => at, "schema" => schema_version(),
+        "dims" => Dict(l.name => dims[l.name] for l in ingest_layers(kb.config) if haskey(dims, l.name)),
+        "documents" => documents, "links" => object("links", links),
+        "findings" => isempty(findings) ? nothing : object("findings", found))
+    write_object!(store, "streams/$stream.json", Vector{UInt8}(JSON.json(manifest)); content_type = "application/json")
+    return (; documents = length(documents), incomplete, links = length(links), findings = length(found))
 end

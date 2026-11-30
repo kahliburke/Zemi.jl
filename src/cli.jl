@@ -20,6 +20,10 @@ const CLI_HELP = """
                                          --resummarize lets it replace agent summaries for more than a few
     zemi publish                         publish this knowledge base's stream of the dataset
     zemi pull                            import the dataset's streams
+    zemi export FOLDER [ID]... [--findings KEY,...]
+                                         write documents (every publishable one without IDs) to FOLDER as a
+                                         dataset, with the links between them, and the findings of the projects
+                                         KEY, for tools that read them without Zemi; reads the knowledge base only
     zemi bib [FILE]                      every paper and upload as BibTeX, to FILE or the terminal
     zemi references [--force]            fetch reference lists for the papers that have none fetched yet
                                          (--force: every paper again); nothing is summarized or embedded
@@ -210,6 +214,14 @@ function cli(args::AbstractVector{<:AbstractString})
             r = publish!(db; progress = meter)
             done()
             println(format_publish(r))
+        elseif cmd == "export" && !isempty(rest)
+            i = findfirst(==("--findings"), rest)
+            keys = i === nothing || i == length(rest) ? String[] : String.(split(rest[i+1], ','))
+            ids = String[rest[k] for k in 2:length(rest) if i === nothing || !(k in (i, i + 1))]
+            r = export_folder!(kb(), expand_home(rest[1]); ids = isempty(ids) ? nothing : ids, findings = keys, progress = meter)
+            done()
+            println("Wrote $(r.documents) documents, $(r.links) links and $(r.findings) findings to $(rest[1])" *
+                    (isempty(r.incomplete) ? "" : "; $(length(r.incomplete)) without vectors Qdrant no longer has: $(join(r.incomplete, ", "))"))
         elseif cmd == "pull"
             r = pull!(kb(); progress = meter)
             done()
