@@ -626,6 +626,11 @@ this machine (`{ WT = "http://127.0.0.1:8795" }`), where it is told whose access
 (`file:<path>`, the file holding it) is the knowledge base's own: each project's hub is given a secret
 made from it for that project alone. `[slate.hosted.containers]` has the knowledge base run the hubs
 itself ([`HubContainers`](@ref)); without it they are run some other way.
+
+`[slate.hosted.apps]` gives a project apps beside its hub: services of its own, each at a host under
+the hub's (`<app>.{project}.slate.example.org`), signed in to like the hub, and so of an origin no
+notebook page shares. `{ POK = { table = "http://127.0.0.1:8797" } }` gives each its address on this
+machine, where it is told whose access ended, with a secret made for that app alone.
 """
 Base.@kwdef struct SlateConfig
     shared::Bool = false
@@ -634,6 +639,7 @@ Base.@kwdef struct SlateConfig
     hubs::Dict{String,String} = Dict{String,String}()
     secret::String = ""
     containers::Union{Nothing,HubContainers} = nothing
+    apps::Dict{String,Dict{String,String}} = Dict{String,Dict{String,String}}()
 end
 
 function slate_config(t::AbstractDict; path = expand_home)
@@ -643,7 +649,10 @@ function slate_config(t::AbstractDict; path = expand_home)
         projects = unique(String[uppercase(strip(String(p))) for p in get(h, "projects", String[])]),
         hubs = Dict{String,String}(uppercase(strip(String(k))) => rstrip(strip(String(v)), '/') for (k, v) in get(h, "hubs", Dict())),
         secret = startswith(secret, "file:") ? "file:" * path(secret[6:end]) : secret,
-        containers = haskey(h, "containers") ? hub_containers_config(h["containers"]; path) : nothing)
+        containers = haskey(h, "containers") ? hub_containers_config(h["containers"]; path) : nothing,
+        apps = Dict{String,Dict{String,String}}(uppercase(strip(String(p))) =>
+                   Dict{String,String}(lowercase(strip(String(a))) => rstrip(strip(String(v)), '/') for (a, v) in as)
+               for (p, as) in get(h, "apps", Dict())))
 end
 
 function hub_containers_config(t::AbstractDict; path = expand_home)
@@ -668,12 +677,28 @@ slate_hosted(s::SlateConfig) = !isempty(s.host) && !isempty(s.projects)
 "The host of `project`'s hosted hub."
 slate_host(s::SlateConfig, project::AbstractString) = replace(s.host, "{project}" => lowercase(String(project)))
 
-"The hosted project whose hub is at `host`, or `nothing`."
-function slate_project_at(s::SlateConfig, host::AbstractString)
+"The host of `project`'s hosted app `app` (see [`SlateConfig`](@ref)), under its hub's."
+slate_app_host(s::SlateConfig, project::AbstractString, app::AbstractString) = lowercase(String(app)) * "." * slate_host(s, project)
+
+"""
+    slate_site_at(s, host) -> Union{Nothing,NamedTuple}
+
+What of the hosted projects' is at `host`: `(; project, app, host)`, `app` `""` for the project's hub,
+or `nothing`.
+"""
+function slate_site_at(s::SlateConfig, host::AbstractString)
     h = lowercase(first(split(host, ':')))
-    i = findfirst(p -> slate_host(s, p) == h, s.projects)
-    return i === nothing ? nothing : s.projects[i]
+    for p in s.projects
+        slate_host(s, p) == h && return (; project = p, app = "", host = h)
+        for a in keys(get(s.apps, p, Dict{String,String}()))
+            slate_app_host(s, p, a) == h && return (; project = p, app = a, host = h)
+        end
+    end
+    return nothing
 end
+
+"The hosted project whose hub, or one of whose apps, is at `host`, or `nothing`."
+slate_project_at(s::SlateConfig, host::AbstractString) = (site = slate_site_at(s, host); site === nothing ? nothing : site.project)
 
 "The knowledge base's own secret for its hosted hubs, read from its file; `\"\"` without one."
 function slate_secret(s::SlateConfig)
@@ -692,6 +717,18 @@ function slate_hub_secret(s::SlateConfig, project::AbstractString)
     k = slate_secret(s)
     isempty(k) && return ""
     return bytes2hex(SHA.hmac_sha256(Vector{UInt8}(codeunits(k)), "zemi-slate-hub:" * uppercase(String(project))))
+end
+
+"""
+    slate_app_secret(s, project, app) -> String
+
+The secret `project`'s hosted app `app` shares with the knowledge base, made for it alone: it is told
+whose access ended with it, and it cannot pose as the project's hub. `""` without a secret.
+"""
+function slate_app_secret(s::SlateConfig, project::AbstractString, app::AbstractString)
+    k = slate_secret(s)
+    isempty(k) && return ""
+    return bytes2hex(SHA.hmac_sha256(Vector{UInt8}(codeunits(k)), "zemi-slate-app:" * uppercase(String(project)) * ":" * lowercase(String(app))))
 end
 
 """
@@ -1089,6 +1126,13 @@ function validate(c::Config)
         for (p, a) in sl.hubs
             p in sl.projects || error("[slate.hosted] hubs names $p, which is not one of its projects")
             occursin(r"^https?://", a) || error("[slate.hosted] hubs.$p is the hub's address, like http://127.0.0.1:8795")
+        end
+        for (p, as) in sl.apps
+            p in sl.projects || error("[slate.hosted.apps] names $p, which is not one of its projects")
+            for (a, addr) in as
+                occursin(r"^[a-z]([a-z0-9-]*[a-z0-9])?$", a) || error("[slate.hosted.apps] $p's apps are named in lower case letters, digits and dashes; got $(repr(a))")
+                occursin(r"^https?://", addr) || error("[slate.hosted.apps] $p.$a is the app's address, like http://127.0.0.1:8797")
+            end
         end
         isempty(sl.secret) && error("[slate.hosted] needs the secret it shares with its hubs: secret = \"file:<path>\"")
         hc = sl.containers

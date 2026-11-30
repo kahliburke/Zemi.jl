@@ -23,12 +23,15 @@ const HOSTED_HUB_KEYS = Dict{String,String}()
 "The `[slate]` configuration when the knowledge base hosts hubs, else `nothing`."
 hosted_slate(kb::KB) = (s = kb.config.slate; slate_hosted(s) ? s : nothing)
 
-"The hosted project whose hub's host `req` is for, or `nothing`."
-function hosted_project(kb::KB, req::HTTP.Request)
+"What of the hosted projects' `req` is for (see [`slate_site_at`](@ref)): a hub, an app, or `nothing`."
+function hosted_site(kb::KB, req::HTTP.Request)
     s = hosted_slate(kb)
     s === nothing && return nothing
-    return slate_project_at(s, HTTP.header(req, "Host", ""))
+    return slate_site_at(s, HTTP.header(req, "Host", ""))
 end
+
+"The hosted project whose hub's or app's host `req` is for, or `nothing`."
+hosted_project(kb::KB, req::HTTP.Request) = (site = hosted_site(kb, req); site === nothing ? nothing : site.project)
 
 "Whether `project`'s notebooks are hosted."
 hosted_for(kb::KB, project::AbstractString) = (s = hosted_slate(kb); s !== nothing && uppercase(strip(project)) in s.projects)
@@ -97,14 +100,20 @@ function hosted_access_ended(kb::KB, ended)
     s = hosted_slate(kb)
     s === nothing && return nothing
     for project in unique(last.(collect(ended)))
-        hub, secret = get(s.hubs, project, ""), slate_hub_secret(s, project)
-        (isempty(hub) || isempty(secret)) && continue
-        users = sort!([string(uid) for (uid, p) in ended if p == project])
-        Threads.@spawn try
-            HTTP.post(hub * "/api/collab/access-ended", ["Content-Type" => "application/json", "X-Zemi-Hub-Secret" => secret],
-                      JSON.json(Dict("users" => users)); request_timeout = 10, retry = false)
-        catch e
-            @warn "Could not tell a hosted hub whose access ended" project exception = e
+        users = JSON.json(Dict("users" => sort!([string(uid) for (uid, p) in ended if p == project])))
+        # The hub, and each of the project's apps, each with its own secret.
+        told = [(get(s.hubs, project, ""), "/api/collab/access-ended", slate_hub_secret(s, project), "")]
+        for (app, addr) in get(s.apps, project, Dict{String,String}())
+            push!(told, (addr, "/api/access-ended", slate_app_secret(s, project, app), app))
+        end
+        for (addr, path, secret, app) in told
+            (isempty(addr) || isempty(secret)) && continue
+            Threads.@spawn try
+                HTTP.post(addr * path, ["Content-Type" => "application/json", "X-Zemi-Hub-Secret" => secret], users;
+                          request_timeout = 10, retry = false)
+            catch e
+                @warn "Could not tell a hosted $(isempty(app) ? "hub" : "app") whose access ended" project app exception = e
+            end
         end
     end
     return nothing
@@ -164,9 +173,9 @@ hosted_tls_response(kb::KB, params) =
 """
     hosted_enter_response(kb, req, params) -> HTTP.Response
 
-`/hosted/enter?to=<address on a hub's host>`, on the knowledge base's own host: for a contributor to
-the hosted project whose hub that is, signed in here, a one-time code, and on to the hub's host to
-redeem it.
+`/hosted/enter?to=<address on a hub's or an app's host>`, on the knowledge base's own host: for a
+contributor to the hosted project whose hub or app that is, signed in here, a one-time code, and on to
+that host to redeem it.
 """
 function hosted_enter_response(kb::KB, req::HTTP.Request, params)
     s = hosted_slate(kb)
@@ -175,14 +184,16 @@ function hosted_enter_response(kb::KB, req::HTTP.Request, params)
     caller.via == :anonymous && return redirect("/auth/sign-in?return_to=" * HTTP.escapeuri(req.target))
     to = get(params, "to", "")
     m = match(r"^https://([^/]+)(/.*)?$", to)
-    project = m === nothing ? nothing : slate_project_at(s, m.captures[1])
-    project === nothing && return HTTP.Response(404, ["Content-Type" => "text/plain; charset=utf-8"], "No hosted notebooks there.")
+    site = m === nothing ? nothing : slate_site_at(s, m.captures[1])
+    site === nothing && return HTTP.Response(404, ["Content-Type" => "text/plain; charset=utf-8"], "No hosted notebooks there.")
+    project = site.project
     path = something(m.captures[2], "/")
     startswith(path, "//") && (path = "/")
     project_access(kb, caller, project) >= CONTRIBUTE ||
         return HTTP.Response(403, ["Content-Type" => "text/plain; charset=utf-8"], "These notebooks are $(project)'s: you are not one of its contributors.")
     # A hub the knowledge base runs, asleep: it is started, and the person waits here until it answers.
-    if s.containers !== nothing && hub_answer(s, project) === nothing
+    # An app is not the knowledge base's to start.
+    if isempty(site.app) && s.containers !== nothing && hub_answer(s, project) === nothing
         start_hub!(kb, project)
         return hosted_starting_page(project)
     end
@@ -191,7 +202,7 @@ function hosted_enter_response(kb::KB, req::HTTP.Request, params)
         filter!(((_, c),) -> c.expires > time(), HOSTED_CODES)
         HOSTED_CODES[code] = (; user_id = caller.user_id, project, expires = time() + 60)
     end
-    return redirect("https://$(slate_host(s, project))/.zemi/enter?code=$code&to=" * HTTP.escapeuri(path))
+    return redirect("https://$(site.host)/.zemi/enter?code=$code&to=" * HTTP.escapeuri(path))
 end
 
 """
@@ -231,9 +242,9 @@ the keys vouched for in its project's rooms.
 """
 function hosted_response(kb::KB, req::HTTP.Request, parts, params)
     s = hosted_slate(kb)
-    project = hosted_project(kb, req)
-    (s === nothing || project === nothing) && return HTTP.Response(404)
-    host = slate_host(s, project)
+    site = hosted_site(kb, req)
+    (s === nothing || site === nothing) && return HTTP.Response(404)
+    project, host, app = site.project, site.host, !isempty(site.app)
     base = kb.config.shared.base_url
     if parts == [".zemi", "enter"]
         c = lock(() -> pop!(HOSTED_CODES, get(params, "code", ""), nothing), HOSTED_LOCK)
@@ -245,6 +256,8 @@ function hosted_response(kb::KB, req::HTTP.Request, parts, params)
         (startswith(to, "/") && !startswith(to, "//")) || (to = "/")
         return redirect(to, ["Set-Cookie" => "$HOSTED_COOKIE=$secret; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=$(3600HOSTED_SESSION_HOURS)"])
     end
+    # An app is signed in to and checked like the hub; the hub's own business is the hub's alone.
+    app && !(parts in ([".zemi", "check"], [".zemi", "ended"])) && return HTTP.Response(404)
     if parts == [".zemi", "hub-ticket"] && req.method == "POST"
         hosted_hub_secret(kb, req, project) || return json_response(Dict("error" => "Not this project's hub"); status = 403)
         body = try JSON.parse(String(req.body)) catch; Dict() end
@@ -274,13 +287,13 @@ function hosted_response(kb::KB, req::HTTP.Request, parts, params)
         end
         # A hub the knowledge base runs, asleep: a page is sent to enter, which starts it and waits;
         # anything else is told to come back.
-        if s.containers !== nothing && !hub_up(s, project)
+        if !app && s.containers !== nothing && !hub_up(s, project)
             uri = HTTP.header(req, "X-Forwarded-Uri", "/")
             req.method == "GET" && occursin("text/html", HTTP.header(req, "Accept", "")) &&
                 return redirect("$base/hosted/enter?to=" * HTTP.escapeuri("https://$host$uri"))
             return HTTP.Response(503, ["Content-Type" => "text/plain; charset=utf-8", "Retry-After" => "10"], "$(project)'s hub is starting.")
         end
-        hub_active!(project)
+        app || hub_active!(project)
         return HTTP.Response(200, ["X-Zemi-User" => string(caller.user_id), "X-Zemi-Name" => caller_name(caller),
                                    "X-Zemi-Project" => project])
     elseif parts == [".zemi", "ticket"] && req.method == "POST"

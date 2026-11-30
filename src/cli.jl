@@ -242,6 +242,19 @@ function cli(args::AbstractVector{<:AbstractString})
                 write_private(expand_home(rest[i+1]), secret * "\n")
                 println("Wrote $(project)'s hub secret to $(rest[i+1])")
             end
+        elseif cmd == "slate" && get(rest, 1, "") == "app-secret" && length(rest) >= 3
+            c = validate(load_config())
+            project, app = uppercase(rest[2]), lowercase(rest[3])
+            haskey(get(c.slate.apps, project, Dict{String,String}()), app) || error("$project has no app $app in [slate.hosted.apps]")
+            secret = slate_app_secret(c.slate, project, app)
+            isempty(secret) && error("[slate.hosted] secret is not set, or its file is missing")
+            i = findfirst(==("--out"), rest)
+            if i === nothing || i == length(rest)
+                println(secret)
+            else
+                write_private(expand_home(rest[i+1]), secret * "\n")
+                println("Wrote $(project)'s $app secret to $(rest[i+1])")
+            end
         elseif cmd == "backup" && "--vectors" in rest
             c = validate(load_config())
             kb()                                                   # Qdrant, as the knowledge base reaches it

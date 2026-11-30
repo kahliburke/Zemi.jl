@@ -3254,8 +3254,10 @@ end
         K.HTTP.Response(200, "{}")
     end
     sh = shared_config(sign_up = :open, default_role = "Reader")
+    # RF has an app beside its hub, at the same stand-in address.
     slate = K.SlateConfig(; host = "{project}.slate.kb.example.org", projects = ["RF", "OT"],
-                          hubs = Dict("RF" => "http://127.0.0.1:$(K.HTTP.port(rfhub))"), secret = "s3cret")
+                          hubs = Dict("RF" => "http://127.0.0.1:$(K.HTTP.port(rfhub))"), secret = "s3cret",
+                          apps = Dict("RF" => Dict("table" => "http://127.0.0.1:$(K.HTTP.port(rfhub))")))
     kb = open_kb(temp_config(; shared = sh, layers = Layer[], slate))
     K.ensure_roles!(kb)
     account(email) = (uid = K.sign_in!(kb, sh, "Campus", email; email, verified = true); K.set_roles!(kb, uid, ["Learner"]); uid)
@@ -3338,13 +3340,39 @@ end
         @test go(req("GET", "/.zemi/hub-keys"; host)).status == 403
         @test_throws ErrorException K.collab_ticket!(kb, K.hosted_server("RF"), "OT", "doc-1")
         empty!(K.HOSTED_HUB_KEYS)
+        # RF's app: a host under the hub's, signed in to and checked like the hub, with a cookie and a
+        # secret of its own, and none of the hub's business.
+        apphost = "table.rf.slate.kb.example.org"
+        @test K.slate_site_at(slate, apphost) == (; project = "RF", app = "table", host = apphost)
+        @test K.slate_site_at(slate, "chess.rf.slate.kb.example.org") === nothing
+        appsecret = K.slate_app_secret(slate, "RF", "table")
+        @test !isempty(appsecret) && !(appsecret in (rfsecret, otsecret, "s3cret"))
+        r = go(req("GET", "/hosted/enter?to=$(to(apphost, "/main"))"; cookie = "kb_session=$(session(bea))"))
+        @test r.status == 302 && startswith(loc(r), "https://$apphost/.zemi/enter?code=")
+        r = go(req("GET", loc(r)[length("https://$apphost")+1:end]; host = apphost))
+        @test r.status == 302 && loc(r) == "/main"
+        appcookie = first(split(K.HTTP.header(r, "Set-Cookie"), ';'))
+        ok = go(req("GET", "/.zemi/check"; host = apphost, cookie = appcookie))
+        @test ok.status == 200 && K.HTTP.header(ok, "X-Zemi-User") == string(bea) && K.HTTP.header(ok, "X-Zemi-Project") == "RF"
+        page = go(req("GET", "/.zemi/check"; host = apphost, headers = ["Accept" => "text/html", "X-Forwarded-Uri" => "/main"]))
+        @test page.status == 302 && occursin(K.HTTP.escapeuri("https://$apphost/main"), loc(page))
+        @test go(req("POST", "/.zemi/ticket"; host = apphost, cookie = appcookie, headers = ["Origin" => "https://$apphost"], body = "{}")).status == 404
+        @test go(req("POST", "/.zemi/hub-ticket"; host = apphost, headers = ["X-Zemi-Hub-Secret" => rfsecret],
+                     body = """{"document":"doc-1","hub_key":"$hk"}""")).status == 404
+        @test go(req("GET", "/.zemi/tls?domain=$apphost"; host = "127.0.0.1:8830")).status == 200
         # Taken off the project, the cookie no longer passes the check, the session is gone, and RF's hub
         # is told, with its own secret, to close the person's sockets.
         K.set_member!(kb, "RF", bea, "")
         @test go(req("GET", "/.zemi/check"; host, cookie = hosted)).status == 403     # lost access, not a lapsed sign-in
         @test all(s -> s.user_id != bea, values(K.HOSTED_SESSIONS))
-        @test timedwait(() -> isready(told), 10.0) == :ok
-        @test take!(told) == (rfsecret, "/api/collab/access-ended", Dict("users" => [string(bea)]))
+        @test go(req("GET", "/.zemi/check"; host = apphost, cookie = appcookie)).status == 403
+        # The hub and the app are each told, with their own secrets.
+        heard = Set()
+        for _ in 1:2
+            timedwait(() -> isready(told), 10.0) == :ok && push!(heard, take!(told))
+        end
+        @test heard == Set([(rfsecret, "/api/collab/access-ended", Dict("users" => [string(bea)])),
+                            (appsecret, "/api/access-ended", Dict("users" => [string(bea)]))])
         # The web server asks before getting a certificate on demand: yes for a hub's host only.
         @test go(req("GET", "/.zemi/tls?domain=$host"; host = "127.0.0.1:8830")).status == 200
         @test go(req("GET", "/.zemi/tls?domain=ot.slate.kb.example.org"; host = "127.0.0.1:8830")).status == 200
@@ -3588,6 +3616,16 @@ end
     @test bad(hosted(; name = "slate-hub"))                                # one name for every project
     @test bad(hosted(; hubs = Dict("WT" => "http://10.0.0.5:8795")))       # a hub it runs listens on this machine
     @test bad(hosted(; hubs = Dict{String,String}()))
+    # A project's apps, beside its hub, at hosts under the hub's.
+    a = K.slate_config(Dict{String,Any}("hosted" => Dict{String,Any}("host" => "{project}.slate.example.org", "projects" => ["POK"],
+        "secret" => "x", "apps" => Dict("pok" => Dict("Table" => "http://127.0.0.1:8797/")))))
+    @test a.apps == Dict("POK" => Dict("table" => "http://127.0.0.1:8797")) && !bad(a)
+    @test K.slate_app_host(a, "POK", "table") == "table.pok.slate.example.org"
+    @test K.slate_project_at(a, "table.pok.slate.example.org") == "POK" && K.slate_project_at(a, "pok.slate.example.org") == "POK"
+    app(apps) = K.SlateConfig(; host = "{project}.slate.example.org", projects = ["POK"], secret = "x", apps)
+    @test bad(app(Dict("WT" => Dict("table" => "http://127.0.0.1:8797"))))       # not a hosted project
+    @test bad(app(Dict("POK" => Dict("the table" => "http://127.0.0.1:8797"))))  # not a host's label
+    @test bad(app(Dict("POK" => Dict("table" => "127.0.0.1:8797"))))             # not an address
 end
 
 @zset "the knowledge base runs hosted hubs in containers, started on demand and stopped when idle" begin
