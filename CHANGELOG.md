@@ -4,8 +4,8 @@
 
 ### Breaking
 
-- The database moves from schema 22 to 25 on first start, keeping a snapshot first
-  (`data.backups/kept/before-schema-25`); 0.5 cannot read it afterwards.
+- The database moves from schema 22 to 37 on first start, keeping a snapshot first
+  (`data.backups/kept/before-schema-37`); 0.5 cannot read it afterwards.
 - The shared knowledge base is exported as `default_kb()`; `kb` is no longer exported, so code and
   notebooks can name their own knowledge base `kb`.
 - `[landscape] clusters`, a fixed number of clusters, is replaced by `[landscape] resolution`
@@ -92,6 +92,63 @@
   installers no longer install it. The `mutool` setting is empty for that one; a program named there
   is used instead.
 - **Tables** whose row of column names is long enough to read as a sentence are cut whole.
+
+- **Backups off the machine**: `[backup.offsite]` copies the latest snapshot daily to a bucket or
+  a mounted drive, each file once, sealed with a key the server holds (`zemi backup --offsite-key`)
+  and a recovery passphrase (`zemi backup --offsite-recovery`), either of which opens it. `zemi backups
+  --offsite --check` proves in seconds that the latest copy restores (`--full` fetches every file),
+  `zemi restore --offsite COPY` restores one, and the Status page shows how far a copy has got.
+- **The vectors are snapshotted daily** beside the backups (`[backup] vectors_every_hours`,
+  `vectors_keep`), and `zemi restore --vectors` puts them back, so a restored machine searches again
+  without embedding everything anew.
+- **`zemi export FOLDER`** writes documents, with the links between them and a project's findings
+  (`--findings`), as a dataset for tools outside Zemi, without touching the knowledge base. A published
+  stream now carries the document links too.
+- **Add papers by DOI**: its arXiv copy or open PDF is read in full, and a closed paper is kept as a
+  resource with its citation and abstract until a copy can be read.
+- **The Obsidian plugin** (`zemi obsidian`): a pane beside the open note with a paper note's summary,
+  topics and figures and the documents nearest any note, citations to insert, and search to cite or
+  add a paper. `[@key]` citations in a vault's notes become references to the documents they name.
+  One sign-in can ask for several scopes, and the sign-in pages follow the theme of the app asking.
+- **Search** runs from the header everywhere, with a command palette and editor shortcuts; task notes
+  and findings are found with documents, and a search's results can be shared as a link.
+- **Stable addresses**: the knowledge base's pages are at `/kb/…` and notebooks' at `/notebooks/…`;
+  links to their former addresses, as notes and notifications keep them, are sent on.
+- **A summary says how it was made**: who wrote it, what it read, and the tokens it took.
+- **Ingestion history** is kept per document, with a retry for those that failed, for
+  `[ingestion] history_days` (90 by default).
+- **An About page** says who runs a shared knowledge base, where, and with which models.
+- **The site installs as an app**, and the public demo reads offline. `[shared] offer_notifications
+  = false` keeps a site from offering notifications by itself.
+- The Status page and `/api/status` name the knowledge base and the Zemi version.
+- Admins see when each person was last active, on the web or by token.
+- The explore page's co-publications tell authors apart by ORCID.
+- Reads of a slow PDF, arXiv or Zotero give up when the connection goes quiet.
+
+### Writing notebooks together (experimental)
+
+Off unless `[slate] shared` is set. Until Kaimon Slate 2.5 and KaimonGate 1.9 are released, it needs
+Kaimon Slate from its `cowrite-trial` branch; running a cell on another person's machine needs
+KaimonGate from Kaimon's `main`.
+
+- **Rooms**: the people writing a Slate notebook together meet in its room, kept by the knowledge base
+  for the notebook's project. Their hubs connect directly, through the knowledge base when they cannot,
+  and the knowledge base vouches for the CURVE keys of the hubs of the project's contributors. A
+  notebook can be shared with chosen people of its project. Losing access to the project ends a
+  person's connections at once.
+- **Working now**: a page, a strip on the project's board and a count in the top bar show who is
+  working on which notebook, as each person chooses on their account (not seen, seen, or with an
+  outline and figure) and as each notebook allows. A visitor asks to join, or drops in, and opens the
+  notebook in their own hub or on the group's server.
+- **Hosted hubs** (`[slate.hosted]`): a Slate hub for each hosted project, at a host of its own,
+  entered by the project's contributors through the knowledge base's sign-in. With
+  `[slate.hosted.containers]` the knowledge base runs each in a container of its own, limited and
+  started when someone comes to its notebooks, stopped when idle. A project can have apps beside its
+  hub (`[slate.hosted.apps]`).
+- **A project's Notebooks page** lists the notebooks being worked on and those kept on its hub, each
+  with its history: the knowledge base keeps every version of a hosted project's notebooks in its
+  content (`projects/<KEY>/notebooks/`, which content sync and the site leave out), with who worked on
+  it, the change each made, and Restore. Schema 37 keeps the revisions.
 
 ## 0.5.0 (2026-11-21)
 
