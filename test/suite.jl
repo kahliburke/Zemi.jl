@@ -2423,6 +2423,8 @@ end
     ada, bea, con = member(:publish, "ada"), member(:publish, "bea"), member(:consume)
     write_page(ada, "Written by Ada.")
     write(joinpath(mkpath(K.content_path(ada.config, "notebooks")), "Manifest.toml"), "each machine's own")
+    # A project's own files are its members' alone: the streams do not carry them.
+    write(joinpath(mkpath(K.project_notebooks_dir(ada.config, "RF")), "survey.jl"), "members only")
     add_papers!(ada, ["2609.00001"])
     publish!(ada; store)
     @test only(keys(K.JSON.parsefile(joinpath(store.dir, "streams", "ada.json"))["content"])) == "pages/about.md"
@@ -2467,6 +2469,12 @@ end
     mkpath(K.content_path(ada.config, "notes")); write(K.content_path(ada.config, "notes", "kept.md"), "Ada's, in a folder.")
     pull!(ada; store)
     @test isfile(K.content_path(ada.config, "notes", "kept.md"))
+    # A stream naming a project's file anyway is not taken.
+    m = K.JSON.parsefile(joinpath(store.dir, "streams", "bea.json"))
+    m["content"]["projects/RF/notebooks/planted.jl"] = Dict("hash" => "0"^64, "base" => "", "at" => "2026-11-29T00:00:00Z")
+    write(joinpath(store.dir, "streams", "bea.json"), K.JSON.json(m))
+    pull!(ada; store)
+    @test !isfile(joinpath(K.project_notebooks_dir(ada.config, "RF"), "planted.jl"))
     @test K.safe_content_path("pages/a.md") && !K.safe_content_path("../a.md") && !K.safe_content_path("pages/../../a") &&
           !K.safe_content_path("/etc/passwd") && !K.safe_content_path("pages/.hidden")
     # The member on a new machine takes their stream as it is, and publishing it keeps what it carries;

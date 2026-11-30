@@ -426,7 +426,26 @@ end
 
 # The notebooks a hosted project's hub keeps, for its page (hosted_slate.jl).
 route!("GET", "/api/projects/:key/collab/notebooks"; need = "tasks.edit", project = CONTRIBUTE) do c
-    hosted_project_notebooks(c.kb, c[:key])
+    (; hosted_project_notebooks(c.kb, c[:key])..., removed = removed_notebooks(c.kb, c[:key]))
+end
+
+# A hosted notebook's revisions, the change one made, and putting one back (notebook_store.jl).
+route!("GET", "/api/projects/:key/collab/notebooks/history"; need = "tasks.edit", project = CONTRIBUTE) do c
+    path = String(get(c.params, "path", ""))
+    safe_content_path(path) || error("Name a notebook file of the project")
+    (; path, revisions = notebook_history(c.kb, c[:key], path))
+end
+
+route!("GET", "/api/projects/:key/collab/notebooks/diff"; need = "tasks.edit", project = CONTRIBUTE) do c
+    id, against = (tryparse(Int, get(c.params, k, "")) for k in ("id", "against"))
+    id === nothing && error("Name a revision by its id")
+    (; diff = revision_diff(c.kb, c[:key], id; against = something(against, 0)))
+end
+
+route!("POST", "/api/projects/:key/collab/notebooks/restore"; need = "tasks.edit", project = CONTRIBUTE) do c
+    id = get(json_body(c), "id", nothing)
+    id isa Integer || error("Name a revision by its id")
+    (; revision = restore_revision!(c.kb, c.caller, c[:key], id))
 end
 
 route!("GET", "/api/projects/:key/collab"; need = "tasks.view", project = VIEW) do c

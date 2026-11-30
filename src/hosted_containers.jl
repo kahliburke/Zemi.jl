@@ -133,11 +133,14 @@ function container_status(hc::HubContainers, project::AbstractString)
 end
 
 # The project's box, owned by the container's user, with the secret its hub shares with the knowledge base.
-function prepare_box!(s::SlateConfig, project::AbstractString)
+# A new notebooks folder starts from the notebooks the knowledge base keeps (`content`, see notebook_store.jl).
+function prepare_box!(s::SlateConfig, project::AbstractString; content::Union{Config,Nothing} = nothing)
     hc, p = s.containers, uppercase(String(project))
     box = hub_box(hc, p)
     dirs = [joinpath(box, d) for d in ("env", "depot", "home", "notebooks")]
+    fresh = !isdir(box_notebooks(hc, p))
     foreach(mkpath, (dirs..., joinpath(box, "notebooks", p, "rooms")))
+    fresh && content !== nothing && fill_box!(content, p, box_notebooks(hc, p))
     if any(d -> stat(d).uid != hc.uid, dirs)
         r = docker("run", "--rm", "--user", "0", "-v", "$box:/box", hc.image, "chown", "-R", "$(hc.uid):$(hc.uid)",
                    "/box/env", "/box/depot", "/box/home", "/box/notebooks")
@@ -171,7 +174,7 @@ function start_hub!(kb::KB, project::AbstractString)
     return Threads.@spawn try
         hc = s.containers
         _hub_step!(p, :folder)
-        box = prepare_box!(s, p)
+        box = prepare_box!(s, p; content = kb.config)
         if !isfile(joinpath(box, "env", "Manifest.toml"))
             _hub_state!(p, :preparing)
             _hub_step!(p, :environment)
@@ -216,6 +219,11 @@ function stop_idle_hubs!(kb::KB; now::Real = time())
         now - last < 60hc.idle_minutes && continue
         r = docker("stop", hub_container_name(hc, p))
         if r.ok
+            try
+                take_revisions!(kb, p; now, final = true)
+            catch e
+                @warn "Taking a stopped hub's notebook revisions failed" project = p exception = e
+            end
             _hub_state!(p, :stopped)
             lock(() -> delete!(HUB_UP, p), HUB_LOCK)
             push!(stopped, p)
@@ -227,11 +235,12 @@ function stop_idle_hubs!(kb::KB; now::Real = time())
     return stopped
 end
 
-"Stop idle hosted hubs every `seconds`, when the knowledge base runs them; the task."
+"Take the hosted projects' notebook revisions (notebook_store.jl) and stop idle hubs every `seconds`, when the knowledge base runs them; the task."
 follow_hub_containers(kb::KB; seconds::Real = 60) = Threads.@spawn while !STOPPING[]
     pause(seconds)
     STOPPING[] && break
     try
+        take_all_revisions!(kb)
         stop_idle_hubs!(kb)
     catch e
         @warn "Checking the hosted hubs for idleness failed" exception = e

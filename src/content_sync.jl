@@ -13,17 +13,21 @@ env_manifest(f::AbstractString) = occursin(r"^(Julia)?Manifest(-v[\d.]+)?\.toml$
 """
     content_files(config) -> Dict{String,String}
 
-The content's files, as their path in it (with `/`) => the SHA-256 of the file; hidden files and
-notebook environments' manifests left out.
+The content's files, as their path in it (with `/`) => the SHA-256 of the file; hidden files,
+notebook environments' manifests and the projects' own files (`projects/`, see notebook_store.jl) left out.
 """
 function content_files(c::Config)
     root = c.content_dir
-    return Dict(slash_relpath(f, root) => bytes2hex(open(sha256, f)) for f in tree_files(root) if !env_manifest(f))
+    rels = (slash_relpath(f, root) => f for f in tree_files(root) if !env_manifest(f))
+    return Dict(r => bytes2hex(open(sha256, f)) for (r, f) in rels if streamed_content_path(r))
 end
 
 "Whether `path` can name a content file: relative, within the content, and not hidden."
 safe_content_path(path::AbstractString) =
     !isempty(path) && all(p -> !isempty(p) && !startswith(p, "."), split(path, '/')) && !occursin('\\', path)
+
+"Whether `path` can name a content file the streams carry: a safe one (see [`safe_content_path`](@ref)) outside `projects/`."
+streamed_content_path(path::AbstractString) = safe_content_path(path) && !startswith(path, PROJECTS_CONTENT * "/")
 
 "What this knowledge base imported of each content file, as path => (; hash, stream); `hash` empty for a file the import deleted."
 imported_content(kb::KB) = Dict(r.path => (; r.hash, r.stream) for r in query(kb, "SELECT path, hash, stream FROM content_files"))
@@ -92,6 +96,7 @@ function import_content!(kb::KB, store::DatasetStore, streams::AbstractDict; ski
     for name in sort!(collect(keys(streams))), (path, e) in something(get(streams[name], "content", nothing), Dict())
         name == skip && continue
         safe_content_path(path) || (@warn "The stream $name names a content file outside the content, ignored" path; continue)
+        streamed_content_path(path) || (@warn "The stream $name names a project's own file, which streams do not carry; ignored" path; continue)
         push!(get!(changes, path, []), (name, e))
     end
     latest = Dict(path => content_winner(cs) for (path, cs) in changes)

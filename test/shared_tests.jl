@@ -3722,3 +3722,102 @@ end
         close(kb)
     end
 end
+
+@zset "a hosted project's notebooks are kept in the content, with every revision" begin
+    boxes = mktempdir()
+    hc = K.HubContainers(; boxes, kaimon = "/srv/k", slate = "/srv/s", uid = Int(stat(boxes).uid))
+    slate = K.SlateConfig(; host = "{project}.slate.kb.example.org", projects = ["RF"], hubs = Dict("RF" => "http://127.0.0.1:8795"),
+                          secret = "s3cret", containers = hc)
+    sh = shared_config(sign_up = :open, default_role = "Reader")
+    kb = open_kb(temp_config(; shared = sh, layers = Layer[], slate))
+    K.HUB_ANSWERS[] = address -> nothing
+    try
+        K.ensure_roles!(kb)
+        ada = K.sign_in!(kb, sh, "Campus", "ada@x.org"; email = "ada@x.org", verified = true)
+        K.set_roles!(kb, ada, ["Learner"])
+        K.create_project!(kb, "Reefs"; key = "RF", owner = ada, by = K.person("Ada"))
+        dir = K.box_notebooks(hc, "RF")
+        kept = K.project_notebooks_dir(kb.config, "RF")
+        nb(text) = "#%% md id=intro\n# Reef survey\n\n$text\n\n# Slate.config\n#   docid = reef-1\n"
+        mkpath(joinpath(dir, "rooms"))
+        write(joinpath(dir, "survey.jl"), nb("First count"))
+        # Not the project's: a joined copy, a hidden file, and a link a cell could point anywhere.
+        write(joinpath(dir, "rooms", "joined.jl"), "someone's own")
+        write(joinpath(dir, ".cache"), "x")
+        secret = joinpath(mktempdir(), "secret.toml")
+        write(secret, "key = 1")
+        symlink(secret, joinpath(dir, "leak.jl"))
+        @test K.read_kept(joinpath(dir, "leak.jl")) === nothing
+        @test K.read_kept(joinpath(dir, "survey.jl"); owner = UInt32(stat(dir).uid + 1)) === nothing
+        # Ada is in the notebook's room. A change is taken once it has been still for two minutes.
+        t = 1.9e9
+        K.note_presence!(; now = t, presence = Dict("RF/reef-1" => [(; user_id = ada, name = "Ada", since = t, server = false)]))
+        @test isempty(K.take_revisions!(kb, "RF"; now = t))
+        @test isempty(K.take_revisions!(kb, "RF"; now = t + 60))
+        @test K.take_revisions!(kb, "RF"; now = t + 130) == ["survey.jl"]
+        @test read(joinpath(kept, "survey.jl"), String) == nb("First count")
+        @test sort(readdir(kept)) == ["survey.jl"]
+        first_rev = only(K.notebook_history(kb, "RF", "survey.jl"))
+        @test first_rev.people == ["ada@x.org"] && !first_rev.removed
+        @test only(K.query(kb, "SELECT document FROM notebook_revisions")).document == "reef-1"
+        @test isempty(K.take_revisions!(kb, "RF"; now = t + 200))               # as kept
+        # Changing all the time, it is taken after fifteen minutes.
+        t1 = t + 1000
+        write(joinpath(dir, "survey.jl"), nb("Second count"))
+        @test isempty(K.take_revisions!(kb, "RF"; now = t1))
+        write(joinpath(dir, "survey.jl"), nb("Third count"))
+        @test isempty(K.take_revisions!(kb, "RF"; now = t1 + 100))
+        @test K.take_revisions!(kb, "RF"; now = t1 + 901) == ["survey.jl"]
+        third = first(K.notebook_history(kb, "RF", "survey.jl"))
+        # No one was in the room since the revision before.
+        @test isempty(third.people)
+        d = K.revision_diff(kb, "RF", third.id)
+        @test occursin("-First count", d) && occursin("+Third count", d)
+        @test occursin("+First count", K.revision_diff(kb, "RF", first_rev.id))
+        # When its hub stops, what changed is taken at once; any file of the project, not notebooks only.
+        write(joinpath(dir, "table.js"), "draw()")
+        @test K.take_revisions!(kb, "RF"; now = t1 + 1000, final = true) == ["table.js"]
+        # A file taken away is taken away in the content, and listed for restoring.
+        rm(joinpath(dir, "survey.jl"))
+        @test K.take_revisions!(kb, "RF"; now = t1 + 1100, final = true) == ["survey.jl"]
+        @test !isfile(joinpath(kept, "survey.jl")) && only(K.removed_notebooks(kb, "RF")).path == "survey.jl"
+        gone = first(K.notebook_history(kb, "RF", "survey.jl"))
+        @test gone.removed && gone.hash == ""
+        @test_throws Exception K.restore_revision!(kb, K.account_caller(kb, ada, :session), "RF", gone.id)
+        # Restored: into the box and the content, a revision of its own naming the one put back.
+        new = K.restore_revision!(kb, K.account_caller(kb, ada, :session), "RF", third.id)
+        @test read(joinpath(dir, "survey.jl"), String) == nb("Third count") == read(joinpath(kept, "survey.jl"), String)
+        latest = first(K.notebook_history(kb, "RF", "survey.jl"))
+        @test latest.id == new && latest.restored == third.id && latest.people == ["ada@x.org"]
+        @test isempty(K.removed_notebooks(kb, "RF")) && isempty(K.take_revisions!(kb, "RF"; now = t1 + 1200, final = true))
+        # A box with nothing in it removes nothing.
+        foreach(f -> rm(joinpath(dir, f); force = true), ("survey.jl", "table.js", "leak.jl"))
+        @test isempty(K.take_revisions!(kb, "RF"; now = t1 + 1300, final = true)) && isfile(joinpath(kept, "survey.jl"))
+        # A box made again starts from the notebooks kept.
+        rm(dir; recursive = true)
+        K.DOCKER[] = args -> (; ok = true, out = "", err = "")
+        K.prepare_box!(slate, "RF"; content = kb.config)
+        @test read(joinpath(dir, "survey.jl"), String) == nb("Third count") && read(joinpath(dir, "table.js"), String) == "draw()"
+        @test isdir(joinpath(dir, "rooms"))
+        # The streams do not carry them, and the site is not built from them.
+        @test !any(startswith("projects/"), keys(K.content_files(kb.config)))
+        @test !K.streamed_content_path("projects/RF/notebooks/survey.jl") && K.streamed_content_path("pages/projects.md")
+        @test !any(n -> startswith(n, "content/projects/"), first.(K.site_source_files(kb.config)))
+        # Over the API, for the project's contributors.
+        cookie = "kb_session=" * K.start_session!(kb, ada, sh)
+        get_(target) = (r = K.respond_service(kb, K.HTTP.Request("GET", target, ["Host" => "kb.example.org", "Cookie" => cookie], ""); shared = true);
+                        (r.status, K.JSON.parse(String(r.body))))
+        st, h = get_("/api/projects/RF/collab/notebooks/history?path=survey.jl")
+        @test st == 200 && [r["id"] for r in h["revisions"]] == [r.id for r in K.notebook_history(kb, "RF", "survey.jl")]
+        st, d = get_("/api/projects/RF/collab/notebooks/diff?id=$(third.id)&against=$(first_rev.id)")
+        @test st == 200 && occursin("+Third count", d["diff"])
+        st, l = get_("/api/projects/RF/collab/notebooks")
+        @test st == 200 && l["asleep"] && isempty(l["removed"])
+        @test first(get_("/api/projects/RF/collab/notebooks/history?path=../secret")) == 400
+    finally
+        K.DOCKER[] = K._docker_cli
+        K.HUB_ANSWERS[] = K._hub_answers_http
+        lock(() -> (empty!(K.REV_PENDING); empty!(K.REV_SEEN)), K.REV_LOCK)
+        close(kb)
+    end
+end
