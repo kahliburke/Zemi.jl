@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.6.0 (unreleased)
+## 0.6.0 (2026-11-30)
 
 ### Breaking
 
@@ -62,7 +62,8 @@
   notes: a pane with a paper note's summary and figures and the documents nearest the note, search
   to insert a citation, and paper notes added by arXiv id or DOI. A note's citations link to what
   they cite, with the document shown on hover, and `zemi` blocks in a note show a search, the note's
-  references, or a project's tasks or findings. A note's page in Zemi opens it in Obsidian.
+  references, or a project's tasks or findings. A note's page in Zemi opens it in Obsidian. One
+  sign-in can ask for several scopes, and the sign-in pages follow the theme of the app asking.
 - **Codebases** a project adds are read at once; one not read yet says so rather than showing no
   files.
 - **Search** shows references as links in results and on a record's page, and the recently posted
@@ -75,24 +76,6 @@
 - **The board** keeps a dragged subtask under its task unless it is dropped onto another;
   "make it a task of its own" on its page takes it out.
 - **The installers** have Kaimon set itself up (`kaimon --setup-defaults`) where it can.
-
-## 0.5.2 (2026-11-25)
-
-- **Connecting claude.ai**: a client that asks for every scope the server lists, as claude.ai's
-  connectors do, is given access to `/mcp`, which includes the library.
-
-## 0.5.1 (2026-11-23)
-
-- **Figures in series of their own**: captions such as "Fig. S2", "Supplementary Figure 1",
-  "Table A1" and a report's drawings, maps and plates ("Annex, sheet S1") are read as captions, and
-  their figures are cut and listed after the paper's own. A figure on a page of another size than
-  the paper's text, such as a drawing on a landscape page, is cut from that page's own edges.
-  Papers are read again (parser version 6) on the next sync.
-- **MuPDF comes with Zemi** (MuPDF_jll), so nothing else needs installing to read papers, and the
-  installers no longer install it. The `mutool` setting is empty for that one; a program named there
-  is used instead.
-- **Tables** whose row of column names is long enough to read as a sentence are cut whole.
-
 - **Backups off the machine**: `[backup.offsite]` copies the latest snapshot daily to a bucket or
   a mounted drive, each file once, sealed with a key the server holds (`zemi backup --offsite-key`)
   and a recovery passphrase (`zemi backup --offsite-recovery`), either of which opens it. `zemi backups
@@ -106,12 +89,8 @@
   stream now carries the document links too.
 - **Add papers by DOI**: its arXiv copy or open PDF is read in full, and a closed paper is kept as a
   resource with its citation and abstract until a copy can be read.
-- **The Obsidian plugin** (`zemi obsidian`): a pane beside the open note with a paper note's summary,
-  topics and figures and the documents nearest any note, citations to insert, and search to cite or
-  add a paper. `[@key]` citations in a vault's notes become references to the documents they name.
-  One sign-in can ask for several scopes, and the sign-in pages follow the theme of the app asking.
-- **Search** runs from the header everywhere, with a command palette and editor shortcuts; task notes
-  and findings are found with documents, and a search's results can be shared as a link.
+- **Search** runs from the header on every page, with a command palette and editor shortcuts. It
+  finds task notes too, and a search's results can be shared as a link.
 - **Stable addresses**: the knowledge base's pages are at `/kb/…` and notebooks' at `/notebooks/…`;
   links to their former addresses, as notes and notifications keep them, are sent on.
 - **A summary says how it was made**: who wrote it, what it read, and the tokens it took.
@@ -149,6 +128,23 @@ KaimonGate from Kaimon's `main`.
   with its history: the knowledge base keeps every version of a hosted project's notebooks in its
   content (`projects/<KEY>/notebooks/`, which content sync and the site leave out), with who worked on
   it, the change each made, and Restore. Schema 37 keeps the revisions.
+
+## 0.5.2 (2026-11-25)
+
+- **Connecting claude.ai**: a client that asks for every scope the server lists, as claude.ai's
+  connectors do, is given access to `/mcp`, which includes the library.
+
+## 0.5.1 (2026-11-23)
+
+- **Figures in series of their own**: captions such as "Fig. S2", "Supplementary Figure 1",
+  "Table A1" and a report's drawings, maps and plates ("Annex, sheet S1") are read as captions, and
+  their figures are cut and listed after the paper's own. A figure on a page of another size than
+  the paper's text, such as a drawing on a landscape page, is cut from that page's own edges.
+  Papers are read again (parser version 6) on the next sync.
+- **MuPDF comes with Zemi** (MuPDF_jll), so nothing else needs installing to read papers, and the
+  installers no longer install it. The `mutool` setting is empty for that one; a program named there
+  is used instead.
+- **Tables** whose row of column names is long enough to read as a sentence are cut whole.
 
 ## 0.5.0 (2026-11-21)
 
