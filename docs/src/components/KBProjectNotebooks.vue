@@ -10,6 +10,7 @@ import { ref, computed, onMounted, onUnmounted } from 'vue'
 import { getJSON, post, onLive, every } from './kbApi'
 import { clock } from './kbFormat'
 import { projectHref } from './kbLinks'
+import KBWorking from './KBWorking.vue'
 
 type Notebook = { name: string; title: string; changed: number; people: string[]; open: string }
 type Revision = { id: number; at: string; hash: string; people: string[]; restored: number; removed: boolean }
@@ -86,6 +87,11 @@ const diffLines = computed(() => (diff.value ?? '').split('\n').map(l => ({ text
       <a v-if="hosted && fresh" class="kb-primary kbpn-new" :href="fresh" target="_blank" rel="noopener">New notebook</a>
     </header>
     <p v-if="hosted" class="kb-dim kbpn-sub">Kept and run on the project's own hub<template v-if="asleep">, which is asleep: opening a notebook starts it</template>.</p>
+    <template v-if="project">
+      <h2 class="kbpn-h2">Being worked on</h2>
+      <KBWorking :project="project" />
+      <h2 class="kbpn-h2">Kept on the project's hub</h2>
+    </template>
     <p v-if="!loaded" class="kb-dim">Loading…</p>
     <p v-else-if="!project" class="kb-dim">No project named in the address.</p>
     <p v-else-if="!hosted" class="kb-dim">{{ error || `${project}'s notebooks are not kept on a hub here.` }}</p>
@@ -128,6 +134,7 @@ const diffLines = computed(() => (diff.value ?? '').split('\n').map(l => ({ text
 .kbpn-gap { flex: 1; }
 .kbpn-new { text-decoration: none; font-size: 0.9rem; }
 .kbpn-sub { margin: 0 0 1rem; font-size: 0.9rem; }
+.kbpn-h2 { margin: 1.4rem 0 0.4rem; border: 0; padding: 0; font-size: 1.05rem; }
 .kbpn-list { list-style: none; margin: 0; padding: 0; }
 .kbpn-item { border-top: 1px solid var(--vp-c-divider); }
 .kbpn-item:first-child { border-top: 0; }

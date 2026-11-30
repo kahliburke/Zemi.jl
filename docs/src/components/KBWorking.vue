@@ -2,7 +2,8 @@
   Working now: the Slate notebooks people of the viewer's projects are working on, as each person and
   notebook lets them be seen (see working_now.jl). A card for each: its title and project, who is in it,
   when it last changed, and, shown with details, its latest figure, its outline and who has written in
-  it. Drop in, or ask to join, as its people allow. Refreshed while open.
+  it. Drop in, or ask to join, as its people allow. Refreshed while open. With `project`, only that
+  project's notebooks, as its Notebooks page shows them, without the page's own lead.
 -->
 <script setup lang="ts">
 import KBNeedsService from './KBNeedsService.vue'
@@ -15,6 +16,7 @@ type Person = { name: string; since: string }
 type Card = { project: string; room: string; document: string; title: string; people: Person[]; others: number; server: boolean;
               changed_at: string; drop_in: 'no' | 'ask' | 'open'; hub: string; address: string; join: string; server_join: string;
               details: { outline: string[]; shot: boolean; contributors: string[] } | null }
+const props = defineProps<{ project?: string }>()
 const on = ref(true)
 const cards = ref<Card[]>([])
 const loaded = ref(false)
@@ -27,7 +29,7 @@ async function load() {
     const r = await getJSON('/api/collab/working')
     on.value = r.on
     kbAddress.value = r.kb || ''
-    cards.value = r.cards
+    cards.value = props.project ? r.cards.filter((c: Card) => c.project === props.project) : r.cards
     tick.value = Math.floor(Date.now() / 60_000)
     error.value = ''
   } catch (e: any) { error.value = e.message ?? String(e) }
@@ -77,7 +79,11 @@ const working = computed(() => cards.value.reduce((n, c) => n + c.people.length 
     <KBNeedsService shared>
       <p v-if="!on" class="kb-dim">Writing notebooks together is not turned on here.</p>
       <template v-else-if="loaded">
-        <p class="kb-dim">
+        <p v-if="project" class="kb-dim">
+          {{ cards.length ? `${plural(working, 'person', 'people')} working in ${plural(cards.length, 'notebook')}, here or on their own hubs.` :
+             'No one is working in one of its notebooks right now.' }}
+        </p>
+        <p v-else class="kb-dim">
           {{ cards.length ? `${plural(working, 'person', 'people')} in ${plural(cards.length, 'notebook')}.` : 'Nobody is working on a notebook you can see right now.' }}
           What you show of your own work is set on <a :href="pageLink('/service/account')">your account</a>.
           Your hub: <code>{{ myHub }}</code> <button class="kb-link kbw-change" @click="changeHub">change</button>
@@ -88,12 +94,12 @@ const working = computed(() => cards.value.reduce((n, c) => n + c.people.length 
             <div class="kbw-body">
               <header class="kbw-head">
                 <h3 class="kbw-title">{{ c.title || c.document }}</h3>
-                <a class="kbw-project" :href="projectHref(c.project)">{{ c.project }}</a>
+                <a v-if="!project" class="kbw-project" :href="projectHref(c.project)">{{ c.project }}</a>
               </header>
               <p class="kbw-who">
                 <span class="kbw-dot" aria-hidden="true"></span>{{ who(c) }}
                 <span v-if="c.server" class="kbw-tag" title="Its project's hosted hub is in it: the notebook runs on the group's server too">server</span>
-                <span v-else-if="c.hub === 'own'" class="kbw-tag" title="It runs on its people's own hubs">own hub</span>
+                <span v-else-if="c.hub === 'own'" class="kbw-tag" title="It runs on its people's own hubs">on {{ c.people.length === 1 ? `${c.people[0].name}'s` : 'their own' }} hub</span>
               </p>
               <p v-if="c.changed_at" class="kbw-when kb-dim">changed {{ clock(c.changed_at) }}</p>
               <template v-if="c.details">
