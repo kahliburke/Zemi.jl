@@ -1213,6 +1213,13 @@ function refresh() {
   // From an empty map, drawn afresh, which frames what is now shown.
   if (!graph.graphData().nodes.length) return draw()
   const { nodes, links } = graphData()
+  // Each node starts where it is drawn now: given only its fixed place, it would be drawn nowhere until the
+  // simulation's next step, and the map would flash.
+  const was = new Map((graph.graphData().nodes as GNode[]).map(n => [n.id, n]))
+  for (const n of nodes) {
+    const o = was.get(n.id)
+    if (o) { n.x = o.x; n.y = o.y; n.z = o.z }
+  }
   if (view.value === '2d') centres = clusterCentres(nodes, clusterName)
   graph.graphData({ nodes, links })
   restyle()
