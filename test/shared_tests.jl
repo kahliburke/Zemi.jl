@@ -3723,6 +3723,32 @@ end
     end
 end
 
+@zset "a hosted project's box is given to the container's user and left readable" begin
+    # The container's user is another uid than the knowledge base's: a box the knowledge base made is
+    # given to it and opened to reading in one step, made under whatever umask; given, it is left alone.
+    boxes = mktempdir()
+    me = Int(stat(boxes).uid)
+    hc = K.HubContainers(; boxes, kaimon = "/srv/k", slate = "/srv/s", uid = me + 1)
+    slate = K.SlateConfig(; host = "{project}.slate.kb.example.org", projects = ["RF"], hubs = Dict("RF" => "http://127.0.0.1:8795"),
+                          secret = "s3cret", containers = hc)
+    calls = Vector{String}[]
+    K.DOCKER[] = args -> (push!(calls, args); (; ok = true, out = "", err = ""))
+    try
+        K.prepare_box!(slate, "RF")
+        run = only(calls)
+        @test run[1:3] == ["run", "--rm", "--user"] && "$(K.hub_box(hc, "RF")):/box" in run
+        @test occursin("chown -R $(me + 1):$(me + 1) /box/env", last(run)) && occursin("chmod -R u+rwX,go+rX /box/env", last(run))
+        # Folders no longer the knowledge base's own and readable count as given: no second run.
+        K.DOCKER[] = args -> (push!(calls, args); (; ok = true, out = "", err = ""))
+        empty!(calls)
+        K.prepare_box!(K.SlateConfig(; slate.host, slate.projects, slate.hubs, slate.secret,
+                                     containers = K.HubContainers(; boxes, kaimon = "/srv/k", slate = "/srv/s", uid = me)), "RF")
+        @test isempty(calls)
+    finally
+        K.DOCKER[] = K._docker_cli
+    end
+end
+
 @zset "a hosted project's notebooks are kept in the content, with every revision" begin
     boxes = mktempdir()
     hc = K.HubContainers(; boxes, kaimon = "/srv/k", slate = "/srv/s", uid = Int(stat(boxes).uid))

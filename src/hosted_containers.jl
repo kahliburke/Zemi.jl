@@ -141,9 +141,15 @@ function prepare_box!(s::SlateConfig, project::AbstractString; content::Union{Co
     fresh = !isdir(box_notebooks(hc, p))
     foreach(mkpath, (dirs..., joinpath(box, "notebooks", p, "rooms")))
     fresh && content !== nothing && fill_box!(content, p, box_notebooks(hc, p))
-    if any(d -> stat(d).uid != hc.uid, dirs)
-        r = docker("run", "--rm", "--user", "0", "-v", "$box:/box", hc.image, "chown", "-R", "$(hc.uid):$(hc.uid)",
-                   "/box/env", "/box/depot", "/box/home", "/box/notebooks")
+    # Given to the container's user, and left readable by the knowledge base, which reads the notebooks:
+    # a service's umask (UMask=0077) makes its folders private. Under rootless Docker the container's
+    # user is another uid here than `uid`, so a folder is given once it is no longer the knowledge base's.
+    me = _my_uid()
+    readable(d) = try readdir(d); true catch; false end
+    if any(d -> (stat(d).uid == me && me != hc.uid) || !readable(d), dirs)
+        given = "/box/env /box/depot /box/home /box/notebooks"
+        r = docker("run", "--rm", "--user", "0", "-v", "$box:/box", hc.image, "sh", "-c",
+                   "chown -R $(hc.uid):$(hc.uid) $given && chmod -R u+rwX,go+rX $given")
         r.ok || error("Could not give the box to the container's user: " * first(r.err, 300))
     end
     f = joinpath(box, "hub-secret.env")

@@ -195,7 +195,10 @@ function take_revisions!(kb::KB, project::AbstractString; now::Real = time(), fi
     p, hc = uppercase(String(project)), s.containers
     dir = box_notebooks(hc, p)
     isdir(dir) || return String[]
-    box = kept_files(dir; owner = stat(dir).uid == _my_uid() ? nothing : UInt32(hc.uid))
+    # Only files written as the container's user: whoever owns the box's folder, which under rootless
+    # Docker is another uid here than `hc.uid`.
+    o = stat(dir).uid
+    box = kept_files(dir; owner = o == _my_uid() ? nothing : o)
     here = Dict(r => bytes2hex(sha256(b)) for (r, b) in kept_files(project_notebooks_dir(kb.config, p)))
     taken = String[]
     for path in sort!(collect(union(keys(box), keys(here))))
