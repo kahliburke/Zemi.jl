@@ -3504,6 +3504,100 @@ end
     end
 end
 
+@zset "the knowledge base as a notebook reads it: what its reader sees, by project, each document as it now is" begin
+    sh = shared_config(sign_up = :open, default_role = "Reader")
+    slate = K.SlateConfig(; host = "{project}.slate.kb.example.org", projects = ["RF"], secret = "s3cret")
+    kb = open_kb(temp_config(; shared = sh, layers = Layer[], slate))
+    K.ensure_roles!(kb)
+    account(email) = (uid = K.sign_in!(kb, sh, "Campus", email; email, verified = true); K.set_roles!(kb, uid, ["Learner"]); uid)
+    as(uid) = K.session_caller(kb, K.start_session!(kb, uid, sh))
+    ada, bea, cy = account("ada@x.org"), account("bea@x.org"), account("cy@x.org")
+    K.create_project!(kb, "Reefs"; key = "RF", owner = ada, by = K.person("Ada"))
+    K.create_project!(kb, "Other"; key = "OT", owner = cy, by = K.person("Cy"))
+    K.set_member!(kb, "RF", bea, "viewer")
+    paper(id, title; access = "open") =
+        K.execute!(kb, "INSERT INTO papers (doc_id, title, published, added_at, access) VALUES (?, ?, '2026-09-01', ?, ?)", (id, title, K.now_iso(), access))
+    paper("2609.00001", "Reef patches"); paper("2609.00002", "Tides")
+    paper("rec-reef-notes", "Reef notes"; access = "projects"); K.link_document!(kb, "rec-reef-notes", "RF")
+    paper("rec-other", "Other notes"; access = "projects"); K.link_document!(kb, "rec-other", "OT")
+    paper("doc-mine", "Ada's draft"; access = "private"); K.hold_document!(kb, "doc-mine", ada)
+    K.library_add!(kb, "RF", "2609.00001"; why = "The method.", by = K.person("Ada"))
+    ids(m) = sort!([d["id"] for d in m["documents"]])
+    manifest(c; kw...) = K.dataset_manifest(kb, c, K.DatasetAsk(; kw...))
+    try
+        # Everything the reader may see, each with the projects it belongs to among theirs.
+        m = manifest(as(ada))
+        @test ids(m) == ["2609.00001", "2609.00002", "doc-mine", "rec-reef-notes"] && m["full"]
+        byid = Dict(d["id"] => d for d in m["documents"])
+        @test byid["2609.00001"]["libraries"] == ["RF"] && byid["rec-reef-notes"]["projects"] == ["RF"]
+        @test byid["rec-reef-notes"]["kind"] == "record" && byid["2609.00002"]["year"] == "2026" && length(byid["2609.00002"]["fingerprint"]) == 64
+        @test ids(manifest(as(bea))) == ["2609.00001", "2609.00002", "rec-reef-notes"]
+        @test ids(manifest(as(cy))) == ["2609.00001", "2609.00002", "rec-other"]
+        @test isempty(manifest(as(cy))["documents"][1]["libraries"])            # RF is not Cy's to know of
+        # Asked for less: a project's, a kind, some ids.
+        @test ids(manifest(as(bea); project = "RF")) == ["2609.00001", "rec-reef-notes"]
+        @test ids(manifest(as(ada); kinds = ["record"])) == ["rec-reef-notes"]
+        @test ids(manifest(as(ada); ids = Set(["2609.00002", "rec-other"]))) == ["2609.00002"]
+        @test_throws K.Refusal manifest(as(cy); project = "RF")
+        # Given the version it has, a reader is told only what changed since.
+        same = K.dataset_manifest(kb, as(bea), K.DatasetAsk(); since = manifest(as(bea))["version"])
+        @test !same["full"] && isempty(same["documents"]) && isempty(same["removed"])
+        v = same["version"]
+        K.unlink_document!(kb, "rec-reef-notes", "RF")
+        K.library_add!(kb, "RF", "2609.00002"; by = K.person("Ada"))
+        d = K.dataset_manifest(kb, as(bea), K.DatasetAsk(); since = v)
+        @test d["version"] != v && ids(d) == ["2609.00002"] && d["removed"] == ["rec-reef-notes"]
+        @test K.dataset_manifest(kb, as(ada), K.DatasetAsk(); since = v)["full"]   # Bea's version is not Ada's
+        K.link_document!(kb, "rec-reef-notes", "RF")
+        # The long poll answers when the listing changes, and only then.
+        v = manifest(as(bea); project = "RF")["version"]
+        @test K.wait_dataset(kb, as(bea), K.DatasetAsk(; project = "RF"), v; timeout = 0.3)["version"] == v
+        waiting = @async K.wait_dataset(kb, as(bea), K.DatasetAsk(; project = "RF"), v; timeout = 10)
+        sleep(0.2)
+        K.tasks_changed!()                                                     # a change that does not touch it
+        sleep(0.2)
+        @test !istaskdone(waiting)
+        K.execute!(kb, "UPDATE papers SET title = 'Reef patches, revised' WHERE doc_id = '2609.00001'"); K.note_changes!(["2609.00001"])
+        w = fetch(waiting)
+        @test w["version"] != v && w["changed"] == ["2609.00001"] && !w["full"]
+
+        # A document's data, exported once as it now is, and again once it changes.
+        doc = K.dataset_document(kb, as(bea), "rec-reef-notes")
+        json = K.gunzip(read(doc.json))
+        @test K.bytes2hex(K.sha256(json)) == doc.sha && K.JSON.parse(String(json))["paper"]["title"] == "Reef notes" && doc.vectors === nothing
+        @test K.dataset_document(kb, as(bea), "rec-reef-notes").json == doc.json
+        K.execute!(kb, "UPDATE papers SET title = 'Reef notes, kept' WHERE doc_id = 'rec-reef-notes'")
+        again = K.dataset_document(kb, as(bea), "rec-reef-notes")
+        @test again.fingerprint != doc.fingerprint && !isfile(doc.json) && isfile(again.json)
+        @test_throws K.Refusal K.dataset_document(kb, as(cy), "rec-reef-notes")
+        @test_throws K.Refusal K.dataset_document(kb, as(bea), "doc-mine")
+        # Findings of the reader's projects; links only to what they see.
+        K.execute!(kb, "INSERT INTO document_links (from_id, to_id, kind) VALUES (?, ?, 'refers'), (?, ?, 'refers')",
+                   (K.paper_id(kb, "2609.00001"), K.paper_id(kb, "rec-other"), K.paper_id(kb, "2609.00001"), K.paper_id(kb, "2609.00002")))
+        @test [l["to"] for l in K.dataset_links(kb, as(bea), K.DatasetAsk())] == ["2609.00002"]
+        K.create_finding!(kb, "RF", "Reefs recover"; by = K.person("Ada"))
+        @test [f["claim"] for f in K.dataset_findings(kb, as(bea))] == ["Reefs recover"] && isempty(K.dataset_findings(kb, as(cy)))
+
+        # Over HTTP: a person with their session; the project's hosted hub with its secret, as its members.
+        req(target; host = "kb.example.org", headers = Pair{String,String}[]) = K.HTTP.Request("GET", target, ["Host" => host, headers...])
+        go(r) = K.respond_service(kb, r; shared = true)
+        r = go(req("/api/dataset?project=RF"; headers = ["Cookie" => "kb_session=$(K.start_session!(kb, bea, sh))"]))
+        @test r.status == 200 && ids(K.JSON.parse(String(r.body))) == ["2609.00001", "2609.00002", "rec-reef-notes"]
+        @test go(req("/api/dataset")).status == 401
+        host, secret = "rf.slate.kb.example.org", K.slate_hub_secret(slate, "RF")
+        hub(target; s = secret) = go(req(target; host, headers = ["X-Zemi-Hub-Secret" => s]))
+        @test hub("/.zemi/dataset"; s = "nope").status == 403
+        h = K.JSON.parse(String(hub("/.zemi/dataset").body))
+        @test ids(h) == ["2609.00001", "2609.00002", "rec-reef-notes"] && only(d for d in h["documents"] if d["id"] == "rec-reef-notes")["projects"] == ["RF"]
+        g = hub("/.zemi/dataset/doc/rec-reef-notes")
+        @test g.status == 200 && K.HTTP.header(g, "X-Zemi-Sha256") == again.sha
+        @test hub("/.zemi/dataset/doc/rec-other").status == 404 && hub("/.zemi/dataset/doc/doc-mine").status == 404
+        @test [f["claim"] for f in K.JSON.parse(String(hub("/.zemi/dataset/findings").body))["findings"]] == ["Reefs recover"]
+    finally
+        close(kb)
+    end
+end
+
 @zset "who is working on which notebook, as each person and notebook lets it be seen" begin
     sh = shared_config(sign_up = :open, default_role = "Reader")
     kb = open_kb(temp_config(; shared = sh, layers = Layer[], slate = K.SlateConfig(shared = true)))

@@ -26,6 +26,7 @@ function project_membership(kb::KB, caller::Caller, key::AbstractString)
     caller.projects === nothing || k in caller.projects || return NO_ACCESS     # a token made for other projects
     pid = scalar(kb, "SELECT id FROM projects WHERE key = ?", (k,))
     ismissing(pid) && return NO_ACCESS
+    caller.via == :hosted_hub && return hosted_for(kb, k) ? VIEW : NO_ACCESS      # its project's hub sees what members do
     can(caller, "projects.all") && return MAINTAIN
     caller.user_id === nothing && return NO_ACCESS
     role = coalesce(scalar(kb, "SELECT role FROM project_members WHERE project_id = ? AND user_id = ?", (pid, caller.user_id)), "")

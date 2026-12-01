@@ -280,8 +280,8 @@ is a room ticket for the person, so they join a notebook's room as themselves. W
 shares with the knowledge base, the hub itself is given `hub-ticket`, a ticket to a notebook's room as
 the project's server (its CURVE key, sent with it, vouched for there from then on; the notebook's
 card, sent with it, recorded for Working now), `hub-keys`,
-the keys vouched for in its project's rooms, and `agent`, its Agent panel's calls to Kaimon's agent
-tools (hosted_agents.jl).
+the keys vouched for in its project's rooms, `agent`, its Agent panel's calls to Kaimon's agent
+tools (hosted_agents.jl), and `dataset/…`, the knowledge base as its notebooks read it (dataset_live.jl).
 """
 function hosted_response(kb::KB, req::HTTP.Request, parts, params)
     s = hosted_slate(kb)
@@ -301,7 +301,10 @@ function hosted_response(kb::KB, req::HTTP.Request, parts, params)
     end
     # An app is signed in to and checked like the hub; the hub's own business is the hub's alone.
     app && !(parts in ([".zemi", "check"], [".zemi", "ended"])) && return HTTP.Response(404)
-    if parts == [".zemi", "hub-ticket"] && req.method == "POST"
+    if length(parts) >= 2 && parts[1:2] == [".zemi", "dataset"] && req.method == "GET"
+        hosted_hub_secret(kb, req, project) || return json_response(Dict("error" => "Not this project's hub"); status = 403)
+        return hosted_dataset_response(kb, req, project)
+    elseif parts == [".zemi", "hub-ticket"] && req.method == "POST"
         hosted_hub_secret(kb, req, project) || return json_response(Dict("error" => "Not this project's hub"); status = 403)
         body = try JSON.parse(String(req.body)) catch; Dict() end
         key = string(get(body, "hub_key", ""))
