@@ -806,6 +806,8 @@ async function draw() {
       // arrowheads are a unit long, fitted to the screen each frame (see `fitArrows3d`).
       .linkWidth(0)
       .linkDirectionalArrowLength((l: GLink) => (directed(l) ? 1 : 0))
+      // At the end the library puts them too, for a frame `fitArrows3d` does not place one (its disc not made yet).
+      .linkDirectionalArrowRelPos(1)
       .linkDirectionalArrowResolution(6)
       .onNodeHover(hovered)                                                      // clicks are the page's (see `released`)
       .enableNodeDrag(false)
@@ -916,8 +918,9 @@ function fitArrows3d(renderer: any, camera: any) {
   arrowDir ??= new three.Vector3(); arrowTip ??= new three.Vector3()
   for (const l of graph.graphData().links as any[]) {
     const cone = l.__arrowObj, a = l.source, b = l.target
-    const disc = cone && sprites.get(b?.id)?.sprite
+    const drawn = cone && sprites.get(b?.id), disc = drawn?.sprite
     if (!disc) continue
+    fitDisc(disc, drawn.node, renderer, camera)              // before the frame: as dressed, it is not the size drawn
     arrowDir.set(b.x - a.x, b.y - a.y, b.z - a.z)
     const len = arrowDir.length()
     if (!len) continue
@@ -1106,9 +1109,12 @@ function showRing3d() {
     map.colorSpace = three.SRGBColorSpace
     ring3d = new three.Sprite(new three.SpriteMaterial({ map, color: BRAND, transparent: true, opacity: 0.75, depthTest: false, depthWrite: false }))
     ring3d.renderOrder = 998
-    ring3d.onBeforeRender = () => {
+    ring3d.onBeforeRender = (renderer: any, _scene: any, camera: any) => {
       const f = lit.value && sprites.get(lit.value.id)
       if (!f) return
+      // The selected disc is drawn after the ring, so it is fitted to the screen here first: its size as
+      // last dressed is not the one drawn, and the ring would take it for a frame.
+      fitDisc(f.sprite, f.node, renderer, camera)
       const k = f.sprite.scale.x * 1.8
       ring3d.position.copy(f.sprite.position)
       ring3d.scale.set(k, k, 1)
@@ -1253,18 +1259,29 @@ function refresh() {
   if (!graph) return
   // From an empty map, drawn afresh, which frames what is now shown.
   if (!graph.graphData().nodes.length) return draw()
-  const { nodes, links } = graphData()
-  // Each node starts where it is drawn now: given only its fixed place, it would be drawn nowhere until the
-  // simulation's next step, and the map would flash.
-  // Its links' ends are its nodes already: given as ids, they are found only at that step too, and every
-  // link would go undrawn for a frame.
-  const was = new Map((graph.graphData().nodes as GNode[]).map(n => [n.id, n]))
-  const now = new Map(nodes.map(n => [n.id, n]))
-  for (const n of nodes) {
+  const fresh = graphData()
+  // The nodes and links drawn already are given again as the same objects, so the library keeps what it
+  // made for them: where each is drawn, and in the space its disc, line and arrowhead (and the rings on a
+  // disc). New ones it would draw nowhere, or where it puts them, until its next step.
+  const old = graph.graphData() as { nodes: GNode[]; links: any[] }
+  const was = new Map(old.nodes.map(n => [n.id, n]))
+  // `x`, `y` and `z` are where the library draws a node: a fresh copy's `x` is its place on the server's map.
+  const nodes = fresh.nodes.map(n => {
     const o = was.get(n.id)
-    if (o) { n.x = o.x; n.y = o.y; n.z = o.z }
-  }
-  for (const l of links as any[]) { l.source = now.get(l.source) ?? l.source; l.target = now.get(l.target) ?? l.target }  if (view.value === '2d') centres = clusterCentres(nodes, clusterName)
+    if (!o) { n.x = n.fx; n.y = n.fy; n.z = n.fz; return n }       // a new one starts at its fixed place
+    const { x: _x, y: _y, z: _z, ...rest } = n
+    return Object.assign(o, rest)
+  })
+  const at = new Map(nodes.map(n => [n.id, n]))
+  const end = (e: any) => (typeof e === 'object' ? e.id : e) as string
+  const drawn = new Map(old.links.map(l => [`${end(l.source)}|${end(l.target)}|${l.kind}`, l]))
+  const links = fresh.links.map((l: any) => drawn.get(`${l.source}|${l.target}|${l.kind}`) ??
+                                           { ...l, source: at.get(l.source) ?? l.source, target: at.get(l.target) ?? l.target })
+  // A link no longer shown goes at once: the space's library takes its line and arrowhead away only on its
+  // next step, and nothing places the arrowhead meanwhile.
+  const kept = new Set(links)
+  for (const l of old.links) if (!kept.has(l)) for (const o of [l.__lineObj, l.__arrowObj]) if (o) o.visible = false
+  if (view.value === '2d') centres = clusterCentres(nodes, clusterName)
   graph.graphData({ nodes, links })
   restyle()
 }
