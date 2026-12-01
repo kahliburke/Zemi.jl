@@ -3847,3 +3847,46 @@ end
         close(kb)
     end
 end
+
+@zset "agents work in a hosted project's notebooks through the knowledge base's tools" begin
+    # A stand-in for the WT project's hub: what it was asked, and its answers.
+    asked = Any[]
+    hub = K.HTTP.serve!("127.0.0.1", 0) do r
+        r.target == "/api/hosted/notebooks" && return K.HTTP.Response(200, "{\"notebooks\":[]}")
+        b = K.JSON.parse(String(r.body))
+        push!(asked, (; secret = K.HTTP.header(r, "X-Zemi-Hub-Secret"), name = K.HTTP.header(r, "X-Zemi-Name"), b))
+        b["tool"] == "list" && return K.HTTP.Response(200, K.JSON.json(Dict("notebooks" =>
+            [Dict("name" => "survey.jl", "title" => "Reef survey", "people" => ["Bea"])])))
+        b["notebook"] == "gone" && return K.HTTP.Response(404, K.JSON.json(Dict("error" => "No notebook gone.jl in this project")))
+        K.HTTP.Response(200, K.JSON.json(Dict("notebook" => "survey", "result" => "$(b["tool"]) on $(b["notebook"])")))
+    end
+    slate = K.SlateConfig(; host = "{project}.slate.kb.example.org", projects = ["WT"],
+                          hubs = Dict("WT" => "http://127.0.0.1:$(K.HTTP.port(hub))"), secret = "s3cret")
+    kb = open_kb(temp_config(; layers = Layer[], slate))
+    saved = K._KB[]
+    K._KB[] = kb
+    try
+        K.create_project!(kb, "Writing together"; key = "WT", by = K.person("Ada"))
+        K.create_project!(kb, "Elsewhere"; key = "EL", by = K.person("Ada"))
+        @test occursin("survey.jl: Reef survey (open now: Bea)", K.notebooks_tool("WT"))
+        @test K.notebook_read("WT", "survey"; cells = "sites") == "read on survey"
+        call = last(asked)
+        @test call.secret == K.slate_hub_secret(slate, "WT") && call.b["args"] == Dict("cells" => "sites")
+        @test startswith(call.name, "Claude for")
+        K.notebook_add_cell("WT", "survey", "x = 1"; id = "x", run = false)
+        @test last(asked).b["tool"] == "add_cell" && last(asked).b["args"]["id"] == "x" && last(asked).b["args"]["run"] === false
+        K.notebook_edit_cell("WT", "survey", "x", "x = 2"); K.notebook_run("WT", "survey", "x")
+        @test [a.b["tool"] for a in asked[end-1:end]] == ["edit_cell", "run"]
+        # What the hub refuses, and a project whose notebooks are not hosted here.
+        @test K.notebook_view("WT", "gone", "x") == "⛔ No notebook gone.jl in this project"
+        n = length(asked)
+        @test startswith(K.notebook_read("EL", "survey"), "⛔ EL's notebooks are not kept on a hub") && length(asked) == n
+        # Over /mcp, to those who change work in projects.
+        @test all(t -> K.TOOLS[][findfirst(x -> x.name == t, K.TOOLS[])].need == "tasks.edit",
+                  ["notebooks", "notebook_read", "notebook_add_cell", "notebook_edit_cell", "notebook_run", "notebook_view"])
+    finally
+        K._KB[] = saved
+        close(kb)
+        close(hub)
+    end
+end

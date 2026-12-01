@@ -106,9 +106,8 @@
 
 ### Writing notebooks together (experimental)
 
-Off unless `[slate] shared` is set. Until Kaimon Slate 2.5 and KaimonGate 1.9 are released, it needs
-Kaimon Slate from its `cowrite-trial` branch; running a cell on another person's machine needs
-KaimonGate from Kaimon's `main`.
+Off unless `[slate] shared` is set. Until Kaimon Slate 2.5 is released, it needs Kaimon Slate from its
+`cowrite-trial` branch; running a cell on another person's machine needs KaimonGate 1.9.
 
 - **Rooms**: the people writing a Slate notebook together meet in its room, kept by the knowledge base
   for the notebook's project. Their hubs connect directly, through the knowledge base when they cannot,
@@ -128,6 +127,11 @@ KaimonGate from Kaimon's `main`.
   with its history: the knowledge base keeps every version of a hosted project's notebooks in its
   content (`projects/<KEY>/notebooks/`, which content sync and the site leave out), with who worked on
   it, the change each made, and Restore. Schema 37 keeps the revisions.
+- **Agents in a hosted project's notebooks**: `notebooks`, `notebook_read`, `notebook_add_cell`,
+  `notebook_edit_cell`, `notebook_run`, `notebook_view`, `notebook_inspect`, `notebook_rename_cell`
+  and `notebook_delete_cell`, over `/mcp` and to Kaimon's agents, for those who contribute to the
+  project. The knowledge base starts a sleeping hub and passes the call to it, where Slate's own tools
+  run it: cells run on the project's server, and people with the notebook open see the changes.
 
 ## 0.5.2 (2026-11-25)
 
