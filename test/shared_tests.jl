@@ -3735,6 +3735,19 @@ end
     end
 end
 
+@zset "an asleep hub's notebooks are listed from its box, imported ones in their folders" begin
+    dir = mktempdir()
+    write(joinpath(dir, "survey.jl"), "#%% md id=intro\n# Survey\n")
+    mkpath(joinpath(dir, "rooms")); write(joinpath(dir, "rooms", "copy.jl"), "")
+    mkpath(joinpath(dir, ".uploads")); write(joinpath(dir, ".uploads", "model.jl"), "")
+    model = mkpath(joinpath(dir, "reef_model", "notebooks"))
+    write(joinpath(dir, "reef_model", ".slatebundle.json"), """{"env": ".", "notebook": "notebooks/model.jl"}""")
+    write(joinpath(model, "model.jl"), "#%% md id=intro\n# Reef model\n")
+    # A folder whose marker names nothing in it, or a notebook outside it, lists nothing.
+    mkpath(joinpath(dir, "odd")); write(joinpath(dir, "odd", ".slatebundle.json"), """{"notebook": "../survey.jl"}""")
+    @test sort(K.box_notebook_files(dir)) == ["reef_model/notebooks/model.jl", "survey.jl"]
+end
+
 @zset "a hosted project's box is given to the container's user and left readable" begin
     # The container's user is another uid than the knowledge base's: a box the knowledge base made is
     # given to it and opened to reading in one step, made under whatever umask; given, it is left alone.

@@ -145,13 +145,41 @@ function hosted_project_notebooks(kb::KB, project::AbstractString)
         s.containers === nothing &&
             return (; hosted = true, asleep = false, notebooks = Any[], new = enter("/#new"), error = "Its hub did not answer")
         dir = joinpath(hub_box(s.containers, p), "notebooks", p)
-        files = isdir(dir) ? filter(f -> endswith(f, ".jl") && isfile(joinpath(dir, f)), readdir(dir)) : String[]
+        files = box_notebook_files(dir)
         nbs = sort!([entry(f, _notebook_heading(joinpath(dir, f)), mtime(joinpath(dir, f)), String[]) for f in files]; by = n -> -n.changed)
         return (; hosted = true, asleep = true, notebooks = nbs, new = enter("/#new"), error = "")
     end
     nbs = [entry(n["name"], get(n, "title", ""), get(n, "changed", 0), get(n, "people", String[]))
            for n in get(a, "notebooks", Any[]) if n isa AbstractDict && haskey(n, "name")]
     return (; hosted = true, asleep = false, notebooks = nbs, new = enter("/#new"), error = "")
+end
+
+"""
+    box_notebook_files(dir) -> Vector{String}
+
+The notebooks in a hosted project's folder `dir`, as its hub lists them: its `.jl` files, and the
+notebook of each folder a standalone notebook was unpacked into (`<folder>/…/<file>.jl`, named in
+the folder's `.slatebundle.json`, else its first `.jl` file).
+"""
+function box_notebook_files(dir::AbstractString)
+    out = String[]
+    isdir(dir) || return out
+    for f in readdir(dir)
+        startswith(f, ".") && continue
+        p = joinpath(dir, f)
+        if endswith(f, ".jl") && isfile(p)
+            push!(out, f)
+        elseif isdir(p) && !islink(p) && isfile(joinpath(p, ".slatebundle.json"))
+            nb = try String(get(JSON.parsefile(joinpath(p, ".slatebundle.json")), "notebook", "")) catch; "" end
+            if isempty(nb)
+                i = findfirst(g -> endswith(g, ".jl") && isfile(joinpath(p, g)), readdir(p))
+                nb = i === nothing ? "" : readdir(p)[i]
+            end
+            q = normpath(joinpath(p, nb))
+            (!isempty(nb) && startswith(q, p * "/") && isfile(q)) && push!(out, f * "/" * join(splitpath(relpath(q, p)), "/"))
+        end
+    end
+    return out
 end
 
 # A Slate notebook's document id, from its settings footer (`#   docid = …`); "" without one or a file to read.
