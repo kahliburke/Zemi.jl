@@ -7,7 +7,7 @@
 Bump when parsing or chunking changes in a way that should re-parse (and so re-chunk and re-embed)
 papers.
 """
-const PARSER_VERSION = 6
+const PARSER_VERSION = 7
 
 struct Span
     x0::Float64
@@ -226,10 +226,33 @@ regular, which some families name other than Bold (Nimbus Roman's `Medi`, `Demi`
 `Black`) and MuPDF does not mark as bold. Most families' `Medium` is lighter than their bold, and
 sets text such as affiliations, so it is not one.
 """
-const EMPHASIS_FONT = r"CSC|SC\d|Caps|Bold|Italic|-Bd|-It|-Medi$|Demi|Heavy|Black"i
+const EMPHASIS_FONT = r"CSC|SC\d|Caps|Bold|Italic|-Bd|-It|-Medi$|Demi|Heavy|Black|\.BI?(?:\+|$)|\.I(?:\+|$)"i
 
-styled(b::RawBlock, body) = any(l -> any(s -> s.bold || s.italic || occursin(EMPHASIS_FONT, s.font) || s.size > 1.05 * body,
-                                         l.spans), b.lines)
+"A monospaced font, which sets code and data rather than headings."
+const MONO_FONT = r"Mono|Courier|CMTT|SFTT|Typewriter|Consol|Menlo"i
+
+"A font's family: its name without a subset prefix (`ABCDEF+`) or the style after a dash, comma, stop or plus."
+font_family(font::AbstractString) = lowercase(first(split(replace(font, r"^[A-Z]{6}\+" => ""), r"[-,.+]")))
+
+emphasized(s::Span, body) = s.bold || s.italic || occursin(EMPHASIS_FONT, s.font) || s.size > 1.05 * body
+
+styled(b::RawBlock, body) = any(l -> any(s -> emphasized(s, body), l.spans), b.lines)
+
+"""
+Whether line `l` is set apart from the body text: every span with letters in it bold, italic, in an
+emphasis font, clearly larger than the body (sizes the reading gives body lines vary by a point or
+so), or set at about the body's size in another family than the body's (`face`), as a journal
+sets headings in a sans-serif against a serif body. Math and monospaced fonts are not another
+family in this sense.
+"""
+function set_apart(l::TextLine, body, face)
+    spans = [s for s in l.spans if any(isletter, s.text)]
+    isempty(spans) && return false
+    return all(spans) do s
+        s.bold || s.italic || occursin(EMPHASIS_FONT, s.font) || s.size >= 1.15 * body ||
+            (s.size >= 0.95 * body && !is_math(s) && !occursin(MONO_FONT, s.font) && font_family(s.font) != face)
+    end
+end
 
 # ── Classification ──────────────────────────────────────────────────────────
 
@@ -255,8 +278,15 @@ a caption's (see [`CAPTION_LABEL`](@ref)).
 const CAPTION = Regex("^" * FIGURE_LABEL * raw"(?:\.\d+)*\s*(?:[:.|–—](?!\d)|$)", "i")
 "A figure or table's label opening a block, which makes it a caption when set in bold."
 const CAPTION_LABEL = Regex("^" * FIGURE_LABEL, "i")
-const NUMBERED_HEADING = r"^((?:\d+|[A-Z]|[IVX]+)(?:\.\d+)*)\.?\s+(\p{Lu}.*)$"
-const NAMED_HEADING = r"^(abstract|introduction|references|bibliography|acknowledge?ments?|conclusions?|summary|discussion|appendix(?:\s+[A-Z])?(?:[.:]\s*.*)?|data availability.*|declaration of interests?|funding|author contributions?)\.?$"i
+"A numbered heading: its number, set off by a space, a stop, a bar or a colon (\"2.1 Data\", \"2.1. Data\", \"2.1 | Data\")."
+const NUMBERED_HEADING = r"^((?:\d+|[A-Z]|[IVX]+)(?:\.\d+)*)\.?(?:\s*[|:])?\s+(\p{Lu}.*)$"
+const NAMED_HEADING = Regex("^(?:" * join([
+    "abstract", "introduction", "background", "related work", "results?", "methods?", "methodology",
+    "materials and methods", "methods and materials", "results and discussion", "discussion", "conclusions?",
+    "summary", "outlook", "references", "bibliography", "acknowledge?ments?", raw"appendix(?:\s+[A-Z])?(?:[.:]\s*.*)?",
+    raw"(?:data|code|software)(?:,?\s+(?:and|&)\s+(?:data|code|software))*\s+availability(?:\s+statement)?",
+    raw"declaration\s+of\s+(?:competing\s+)?interests?", "competing interests", raw"conflicts?\s+of\s+interests?",
+    "funding", "author contributions?", "ethics statement"], "|") * raw")\.?$", "i")
 const REFERENCES = r"^(references|bibliography|literature cited)$"i
 
 # A paragraph that reads as a list of references, wherever the reading put it (after the
@@ -334,16 +364,21 @@ function parse_blocks(blocks::Vector{RawBlock}, sizes::Vector{<:Tuple})
     heads = mastheads([b for b in blocks if b.page == 1 || b in running])
     blocks = kept
     body = argmax_weight(s -> s.size, s -> length(s.text), (s for b in blocks for l in b.lines for s in l.spans))
+    face = font_family(argmax_weight(s -> s.font, s -> length(s.text), (s for b in blocks for l in b.lines for s in l.spans)))
 
     pieces = Piece[]
     candidate(b) = b.page == 1 && !is_masthead(normalize_title(block_text(b)), heads)
     title_size = maximum((dominant_size(b) for b in blocks if candidate(b)); init = 0.0)
-    for b in blocks
+    # A heading split from the head of a block leaves the rest of it to be read in turn.
+    todo = reverse(blocks)
+    while !isempty(todo)
+        b = pop!(todo)
         text = block_text(b)
         if candidate(b) && title_size >= 1.25 * body && dominant_size(b) == title_size
             push!(pieces, Piece(:title, b.page, bbox(b.lines), text, 0, 0, ""))
-        elseif (h = heading(b, text, body)) !== nothing
-            push!(pieces, Piece(:heading, b.page, bbox(b.lines), h.title, 0, h.level, h.number))
+        elseif (h = heading(b, text, body, face)) !== nothing
+            push!(pieces, Piece(:heading, b.page, bbox(h.lines), h.title, 0, h.level, h.number))
+            h.rest === nothing || push!(todo, h.rest)
         elseif occursin(CAPTION, text) || (occursin(CAPTION_LABEL, text) && first(first(b.lines).spans).bold)
             push!(pieces, Piece(:caption, b.page, bbox(b.lines), text, 0, 0, ""))
         elseif dominant_size(b) < 0.85 * body && !any(l -> math_fraction(l) > 0.3, b.lines)
@@ -373,12 +408,42 @@ few words of one ("PHYSICA" for "Elsevier Physica D"; a running header puts auth
 """
 is_masthead(t, heads) = t in heads || (length(split(t)) <= 5 && any(h -> occursin(" $t ", " $h "), heads))
 
-function heading(b::RawBlock, text::AbstractString, body)
-    (length(b.lines) <= 3 && length(text) <= 160) || return nothing
-    styled(b, body) || return nothing
-    endswith(text, r"[,;]") && return nothing
+"""
+    heading(b, text, body, face) -> Union{Nothing,NamedTuple}
+
+The heading block `b` is or opens, with what follows it in the block (`rest`, `nothing` when the
+heading is the whole block). A heading opening a block is its leading lines set apart from the
+body (see [`set_apart`](@ref)) up to a line that is not; a whole block is one when it is short and
+any of it is styled. Either way its text must read as a numbered or a named heading.
+"""
+function heading(b::RawBlock, text::AbstractString, body, face)
+    lead = something(findfirst(l -> !set_apart(l, body, face), b.lines), length(b.lines) + 1) - 1
+    # A heading's lines share a family; a line in another, or numbered as a heading itself, starts something new.
+    family(l) = font_family(argmax_weight(s -> s.font, s -> count(isletter, s.text), l.spans))
+    for i in 2:lead
+        if family(b.lines[i]) != family(b.lines[1]) || occursin(NUMBERED_HEADING, line_text(b.lines[i]))
+            lead = i - 1
+            break
+        end
+    end
+    if 0 < lead <= 3 && lead < length(b.lines)
+        head = join_lines(line_text.(b.lines[1:lead]))
+        # Text running on from the heading, a word broken across lines or a sentence going on, means it was cut short.
+        cut = endswith(head, r"\p{L}-") || count('(', head) > count(')', head) ||
+              occursin(r"^\s*\p{Ll}", line_text(b.lines[lead+1]))
+        h = cut ? nothing : heading_text(head)
+        h === nothing || return (; h..., lines = b.lines[1:lead], rest = RawBlock(b.page, b.lines[lead+1:end]))
+    end
+    length(b.lines) <= 3 && (lead == length(b.lines) || styled(b, body)) || return nothing
+    h = heading_text(text)
+    return h === nothing ? nothing : (; h..., lines = b.lines, rest = nothing)
+end
+
+function heading_text(text::AbstractString)
+    # A contents line, its title led by dots to its page, is not the heading itself.
+    (length(text) <= 160 && !endswith(text, r"[,;]") && !occursin(r"(?:\.\s?){4}", text)) || return nothing
     if (m = match(NUMBERED_HEADING, text)) !== nothing
-        count(isletter, m[2]) >= 3 || return nothing
+        occursin(r"\p{L}{3}", m[2]) || return nothing
         number = String(m[1])
         return (; number, title = text, level = count('.', number) + 1)
     elseif occursin(NAMED_HEADING, text)

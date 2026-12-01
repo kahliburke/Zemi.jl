@@ -282,6 +282,54 @@ end
     @test K.parsed_title(parse_blocks(jcp, repeat(sizes[1:1], 4))) == "A semi-Lagrangian scheme for tidal transport"
 end
 
+@zset "layout: headings set apart from the body" begin
+    sizes = [(500.0, 700.0) for _ in 1:2]
+    # Body text in a serif; enough of it that its size and family are the body's.
+    serif(y, t; size = 9.0) = span(60, y, t; size, font = "NimbusRomNo9L-Regu")
+    prose(page, y) = block(page, (line(serif(y + 12i, "Transects cross the reef flat from the crest to the lagoon at every site.")) for i in 0:5)...)
+    titles(blocks) = [(s.level, s.title) for s in parse_blocks(blocks, sizes).sections]
+    headings(blocks) = [x.text for x in parse_blocks(blocks, sizes).pieces if x.kind == :heading]
+
+    # A heading opening a block: in a subset's bold face (".B", which MuPDF does not mark as bold), larger
+    # than the body or at its size and wrapped over two lines. The rest of the block is read as text.
+    bold(y, t; size = 9.0) = span(60, y, t; size, font = "AdvOT3d287b35.B")
+    opening = [prose(1, 100),
+               block(1, line(bold(200, "Results"; size = 10.5)), line(serif(212, "Recruitment rose at every site.")),
+                        line(serif(224, "It rose most on the crest.")), line(serif(236, "The lagoon followed a year later."))),
+               block(1, line(bold(260, "2.1. Settlement of larvae on the crest and")), line(bold(272, "the lagoon")),
+                        line(serif(284, "Settlers were counted on tiles.")), line(serif(296, "Tiles were replaced monthly.")),
+                        line(serif(308, "Counts were made under a microscope."))),
+               block(2, line(bold(100, "Data availability"; size = 10.5)), line(serif(112, "All data are in a public archive."))),
+               prose(2, 200)]
+    p = parse_blocks(opening, sizes)
+    @test titles(opening) == [(1, "Results"), (2, "2.1. Settlement of larvae on the crest and the lagoon"), (1, "Data availability")]
+    @test any(x -> x.kind == :paragraph && startswith(x.text, "Recruitment rose at every site."), p.pieces)
+    @test any(x -> x.kind == :paragraph && x.text == "All data are in a public archive.", p.pieces)
+
+    # A heading in a sans-serif at the body's size and weight, against a serif body.
+    sans(y, t) = span(60, y, t; size = 9.0, font = "NimbusSanL-Regu")
+    @test titles([prose(1, 100), block(1, line(sans(200, "2.1 Climate data"))), prose(1, 220)]) == [(2, "2.1 Climate data")]
+    # A monospaced line is code, not a heading.
+    @test isempty(headings([prose(1, 100), block(1, line(span(60, 200, "2 Load the data"; size = 9.0, font = "Courier"))), prose(1, 220)]))
+
+    # Numbers set off by a bar or a colon; a figure's month labels are not a numbered heading.
+    marked = [prose(1, 100), block(1, line(bold(200, "1 | Introduction"))), prose(1, 220),
+              block(1, line(bold(300, "2.1 | Study sites"))), block(1, line(bold(320, "J F M A M J J A S O N D"))), prose(1, 340)]
+    @test titles(marked) == [(1, "1 | Introduction"), (2, "2.1 | Study sites")]
+
+    # Two headings stacked in one block are two; a bold list item whose sentence runs on is not one,
+    # nor is a line the reading sets a point larger than the body.
+    stacked = [prose(1, 100), block(1, line(bold(200, "3 Methods")), line(bold(212, "3.1 Study sites")),
+                                       line(serif(224, "The sites lie on two reefs.")), line(serif(236, "Both face the trade winds.")))]
+    @test titles(stacked) == [(1, "3 Methods"), (2, "3.1 Study sites")]
+    listed = [prose(1, 100), block(1, line(bold(200, "1. Collect the samples from each")), line(serif(212, "transect before noon, and")),
+                                      line(serif(224, "keep them cool.")), line(serif(236, "Label every bag.")))]
+    @test isempty(headings(listed))
+    jitter = [prose(1, 100), block(1, line(serif(200, "2. Second, each tile is weighed."; size = 10.0)), line(serif(212, "Weights are kept.")),
+                                      line(serif(224, "So are dates.")), line(serif(236, "And sites.")))]
+    @test isempty(headings(jitter))
+end
+
 @zset "layout: running heads, figure text and captions" begin
     size = (500.0, 700.0)
     body(page, y, text) = block(page, line(span(60, y, text)))
