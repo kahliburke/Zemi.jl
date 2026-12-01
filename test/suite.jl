@@ -6288,6 +6288,8 @@ end
     tools = create_tools(G.GateTool)
     @test Set(t.name for t in tools) ==
           Set(["search", "paper", "read", "figures", "figure", "page", "references", "similar", "ingest", "add_pdf", "ingest_code", "papers", "records", "status", "daily", "sync", "publish", "job_status",
+               "notebooks", "notebook_read", "notebook_add_cell", "notebook_edit_cell", "notebook_run", "notebook_view", "notebook_inspect",
+               "notebook_rename_cell", "notebook_delete_cell",
                "projects", "tasks", "task", "next_task", "plan", "task_update", "task_note", "task_note_edit", "task_diff", "task_link", "project_create", "project_codebase", "library", "library_add", "milestones",
                "milestone_create", "milestone_update", "milestone_activate", "milestone_done", "task_wait", "task_search", "task_match", "task_status", "task_attach", "media_upload", "media", "task_note_remove",
                "findings", "finding", "finding_draft", "finding_update", "finding_comment", "finding_evidence", "ingest_history"])
