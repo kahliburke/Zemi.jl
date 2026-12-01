@@ -608,7 +608,7 @@ function graphData() {
     const a = g.nodes[i].id, b = g.nodes[j].id
     if (!ids.has(a) || !ids.has(b)) continue
     placing.push({ source: a, target: b, kind })
-    if (shownLinks.value.includes(kind)) links.push({ source: a, target: b, kind })
+    if (shownLinks.value.includes(kind) || kindFade.has(kind)) links.push({ source: a, target: b, kind })
   }
   for (const [i, j, s, linked] of g.similar) {
     const a = g.nodes[i].id, b = g.nodes[j].id
@@ -624,7 +624,9 @@ function graphData() {
 
 // A link's colour as drawn: faint where ⌥'s dimming is under way and it is not the document looked at's.
 function linkColour(l: GLink) {
-  const c = baseLinkColour(l)
+  let c = baseLinkColour(l)
+  const shown = kindFade.get(l.kind)
+  if (shown !== undefined) c = fadeAlpha(c, shown)
   return dim.set && dim.t > 0 && !touches(l, dim.of) ? fadeAlpha(c, 1 - 0.85 * dim.t) : c
 }
 function baseLinkColour(l: GLink) {
@@ -637,6 +639,7 @@ function baseLinkColour(l: GLink) {
 }
 // A colour (`#rrggbb`, `#rrggbbaa` or `rgba(…)`) with its opacity scaled by `k`.
 function fadeAlpha(c: string, k: number) {
+  k = Math.min(1, Math.max(0, k))             // a colour a canvas takes: one it doesn't, it ignores, keeping the last
   const m = c.match(/^rgba\((.*),\s*([\d.]+)\)$/)
   if (m) return `rgba(${m[1]},${(+m[2] * k).toFixed(3)})`
   const a = /^#[0-9a-f]{8}$/i.test(c) ? parseInt(c.slice(7), 16) : /^#[0-9a-f]{6}$/i.test(c) ? 255 : null
@@ -665,6 +668,38 @@ function dimTo(target: number, ms: number, done?: () => void) {
     done?.()
   }
   dimFrame = requestAnimationFrame(step)
+}
+// A kind of link switched on fades in, and one switched off fades out before it leaves the data, on the map.
+// `kindFade` holds each kind fading and how far it is shown, 0 to 1. The space's links share one opacity,
+// so there they come and go at once.
+const LINK_FADE_MS = 280
+const kindFade = new Map<string, number>()
+let fadeFrame = 0
+function fadeKinds(on: string[], off: string[]) {
+  if (drawnView !== '2d') { kindFade.clear(); refresh(); return }
+  for (const k of on) kindFade.set(k, kindFade.get(k) ?? 0)
+  for (const k of off) kindFade.set(k, kindFade.get(k) ?? 1)
+  refresh()
+  cancelAnimationFrame(fadeFrame)
+  graph?.autoPauseRedraw(false)
+  let last = performance.now()
+  const step = (now: number) => {
+    // A frame's time is when it began, which can be before the fade did.
+    const d = Math.max(0, now - last) / LINK_FADE_MS
+    last = Math.max(last, now)
+    let gone = false
+    for (const [k, t] of kindFade) {
+      const to = shownLinks.value.includes(k) ? 1 : 0
+      const next = to > t ? Math.min(1, t + d) : Math.max(0, t - d)
+      if (next === to) { kindFade.delete(k); gone ||= to === 0 } else kindFade.set(k, next)
+    }
+    graph?.linkColor(linkColour)
+    if (kindFade.size) { fadeFrame = requestAnimationFrame(step); return }
+    fadeFrame = 0
+    if (gone) refresh()
+    if (!lookFrame && !dimFrame) graph?.autoPauseRedraw(true)
+  }
+  fadeFrame = requestAnimationFrame(step)
 }
 // On the map, a peeked document's links twice as wide as the rest.
 const linkWidth2d = (l: GLink) => (l.kind === 'similar' ? 0.8 : 1.2) * (peek.value && touches(l, peek.value.id) ? 2 : 1)
@@ -1204,9 +1239,15 @@ function outOfView(nodes: GNode[]) {
 }
 // What is shown changing leaves the view where it is: only the data is given again, once a change settles.
 let refreshTimer: ReturnType<typeof setTimeout> | undefined
-watch([shownLinks, shownKinds, threshold, showUnlinked], () => {
+watch([shownKinds, threshold, showUnlinked], () => {
   clearTimeout(refreshTimer)
   refreshTimer = setTimeout(refresh, 120)
+}, { deep: true })
+let wasShown = [...shownLinks.value]
+watch(shownLinks, now => {
+  const on = now.filter(k => !wasShown.includes(k)), off = wasShown.filter(k => !now.includes(k))
+  wasShown = [...now]
+  if (graph) fadeKinds(on, off)
 }, { deep: true })
 function refresh() {
   if (!graph) return
@@ -1215,12 +1256,15 @@ function refresh() {
   const { nodes, links } = graphData()
   // Each node starts where it is drawn now: given only its fixed place, it would be drawn nowhere until the
   // simulation's next step, and the map would flash.
+  // Its links' ends are its nodes already: given as ids, they are found only at that step too, and every
+  // link would go undrawn for a frame.
   const was = new Map((graph.graphData().nodes as GNode[]).map(n => [n.id, n]))
+  const now = new Map(nodes.map(n => [n.id, n]))
   for (const n of nodes) {
     const o = was.get(n.id)
     if (o) { n.x = o.x; n.y = o.y; n.z = o.z }
   }
-  if (view.value === '2d') centres = clusterCentres(nodes, clusterName)
+  for (const l of links as any[]) { l.source = now.get(l.source) ?? l.source; l.target = now.get(l.target) ?? l.target }  if (view.value === '2d') centres = clusterCentres(nodes, clusterName)
   graph.graphData({ nodes, links })
   restyle()
 }
