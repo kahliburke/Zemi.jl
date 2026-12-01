@@ -9,6 +9,7 @@
 # hub. They are built with a stand-in for KaimonGate's tool type: built with the real one, Slate takes
 # Kaimon to be hosting it and starts a hub of its own.
 ENV["KAIMONSLATE_HOSTED"] = "zemi"
+ENV["KAIMONSLATE_NO_AUTOINDEX"] = "1"      # indexing packages' docs needs a Kaimon service of its own
 using Kaimon, KaimonSlate, KaimonGate
 const S = KaimonSlate.NotebookServer
 
@@ -34,5 +35,7 @@ const TOOLS = Dict(t.name => t for t in KaimonSlate.create_tools(HostedTools.Gat
 # (A Slate from before agents' tools has no route for them: the hub runs without.)
 isdefined(S, :HOSTED_TOOLS) &&
     (S.HOSTED_TOOLS[] = (tool, args) -> KaimonGate._dispatch_tool_call(TOOLS[tool].handler, args; tool_name = tool))
+# The Agent panel's agents run at the knowledge base (hosted_agents.jl), which has the Kaimon service.
+isdefined(S, :hosted_agent_call) && (S._AGENT_SERVICE[] = (tool, args) -> S.hosted_agent_call(h, tool, args))
 @info "hosted hub up" port project = get(ENV, "HUB_PROJECT", "")
 wait(Condition())

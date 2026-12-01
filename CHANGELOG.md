@@ -132,6 +132,10 @@ Off unless `[slate] shared` is set. Until Kaimon Slate 2.5 is released, it needs
   and `notebook_delete_cell`, over `/mcp` and to Kaimon's agents, for those who contribute to the
   project. The knowledge base starts a sleeping hub and passes the call to it, where Slate's own tools
   run it: cells run on the project's server, and people with the notebook open see the changes.
+  The cells an agent adds are marked as added by it ("Claude for …").
+- **The Agent panel on a hosted hub**: the knowledge base runs the panel's agent in its own Kaimon,
+  for the contributor who asked, with the notebook and reading tools only, and sends its events
+  to the panel.
 
 ## 0.5.2 (2026-11-25)
 

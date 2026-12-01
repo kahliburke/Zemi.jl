@@ -3902,3 +3902,70 @@ end
         close(hub)
     end
 end
+
+@zset "a hosted hub's Agent panel runs its agent at the knowledge base, for a contributor, with the notebook tools" begin
+    # A stand-in for the project's hub, taking the agent's events.
+    events = Channel{Any}(8)
+    hub = K.HTTP.serve!("127.0.0.1", 0) do r
+        put!(events, (K.HTTP.header(r, "X-Zemi-Hub-Secret"), r.target, K.JSON.parse(String(r.body))))
+        K.HTTP.Response(200, "{}")
+    end
+    sh = shared_config(sign_up = :open, default_role = "Reader")
+    slate = K.SlateConfig(; host = "{project}.slate.kb.example.org", projects = ["RF"],
+                          hubs = Dict("RF" => "http://127.0.0.1:$(K.HTTP.port(hub))"), secret = "s3cret")
+    kb = open_kb(temp_config(; shared = sh, layers = Layer[], slate))
+    K.ensure_roles!(kb)
+    account(email) = (uid = K.sign_in!(kb, sh, "Campus", email; email, verified = true); K.set_roles!(kb, uid, ["Learner"]); uid)
+    ada, cy = account("ada@x.org"), account("cy@x.org")
+    K.create_project!(kb, "Reefs"; key = "RF", owner = ada, by = K.person("Ada"))
+    cache = mktempdir()
+    called = Any[]
+    oldcall = K.AGENT_CALL[]
+    K.AGENT_CALL[] = (name, args) -> (push!(called, (name, args));
+                                      name == :agent_open ? K.JSON.json(Dict("agent_id" => args["id"])) : "{\"turn\":1}")
+    secret = K.slate_hub_secret(slate, "RF")
+    ask(tool, args; user = ada, notebook = "survey.jl", with = secret) =
+        K.hosted_agent_response(kb, K.HTTP.Request("POST", "/.zemi/agent", ["X-Zemi-Hub-Secret" => with],
+            K.JSON.json(Dict("tool" => tool, "args" => args, "user" => string(user), "notebook" => notebook))), "RF")
+    reply(r) = K.JSON.parse(K.JSON.parse(String(r.body))["reply"])
+    aid = ""
+    try
+        withenv("XDG_CACHE_HOME" => cache, "KAIMON_CACHE_DIR" => nothing) do
+            @test ask("agent_open", Dict("id" => "slate-ab12"); with = "wrong").status == 403
+            @test ask("agent_open", Dict("id" => "slate-ab12"); user = cy).status == 403            # not a contributor
+            @test ask("agent_open", Dict("id" => "slate-ab12"); notebook = "../x.jl").status == 400
+            @test ask("dbg_eval", Dict("agent_id" => "x")).status == 400                            # not an agent tool
+            r = ask("agent_open", Dict("id" => "slate-ab12", "model" => ""))
+            @test r.status == 200
+            aid = reply(r)["agent_id"]
+            @test aid == "zemi-hosted-rf-slate-ab12"
+        end
+        # Opened in a folder of its own, held to the notebook and reading tools, told its notebook,
+        # with the default model, and working for Ada.
+        _, args = only(c for c in called if first(c) == :agent_open)
+        @test args["only"] === true && args["model"] == "sonnet" && occursin("survey.jl", args["system_prompt"])
+        @test "mcp__kaimon__zemi_notebook_add_cell" in args["allowed_tools"] && !any(t -> occursin("ingest", t), args["allowed_tools"])
+        @test K.AGENT_CALLERS[aid].user_id == ada
+        # Its other calls pass through, for the hub of its project.
+        @test reply(ask("agent_send", Dict("agent_id" => aid, "text" => "Plot the sites"))) == Dict("turn" => 1)
+        @test last(called) == (:agent_send, Dict("agent_id" => aid, "text" => "Plot the sites"))
+        @test ask("agent_send", Dict("agent_id" => aid, "text" => "x"); user = cy).status == 403
+        @test ask("agent_status", Dict("agent_id" => "zemi-hosted-ot-slate-1")).status == 404
+        # Its events, as Kaimon logs them, go to the hub.
+        mkpath(joinpath(cache, "kaimon", "agents"))
+        open(joinpath(cache, "kaimon", "agents", "$aid.events.jsonl"), "a") do io
+            println(io, K.JSON.json(Dict("ts" => 1.0, "kind" => "assistant_text", "turn" => 1, "data" => Dict("text" => "Plotted."))))
+        end
+        @test timedwait(() -> isready(events), 10.0) == :ok
+        s, target, b = take!(events)
+        @test s == secret && target == "/api/hosted/agent-events" && b["agent_id"] == aid && b["events"][1]["data"]["text"] == "Plotted."
+        # Closed, it is forgotten.
+        ask("agent_close", Dict("agent_id" => aid))
+        @test !haskey(K.HOSTED_AGENTS, aid) && !haskey(K.AGENT_CALLERS, aid)
+    finally
+        K.AGENT_CALL[] = oldcall
+        isempty(aid) || K.forget_hosted_agent!(aid)
+        close(kb)
+        close(hub)
+    end
+end

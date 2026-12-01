@@ -250,8 +250,9 @@ Caddy's question before each request to the hub (200 with who is asking, or sent
 is where a page goes once its person can no longer use the hub (`hosted_ended_response`); `ticket`
 is a room ticket for the person, so they join a notebook's room as themselves. With the secret the hub
 shares with the knowledge base, the hub itself is given `hub-ticket`, a ticket to a notebook's room as
-the project's server (its CURVE key, sent with it, vouched for there from then on), and `hub-keys`,
-the keys vouched for in its project's rooms.
+the project's server (its CURVE key, sent with it, vouched for there from then on), `hub-keys`,
+the keys vouched for in its project's rooms, and `agent`, its Agent panel's calls to Kaimon's agent
+tools (hosted_agents.jl).
 """
 function hosted_response(kb::KB, req::HTTP.Request, parts, params)
     s = hosted_slate(kb)
@@ -282,6 +283,8 @@ function hosted_response(kb::KB, req::HTTP.Request, parts, params)
     elseif parts == [".zemi", "hub-keys"] && req.method == "GET"
         hosted_hub_secret(kb, req, project) || return json_response(Dict("error" => "Not this project's hub"); status = 403)
         return json_response(Dict("keys" => room_hub_keys(kb, project)))
+    elseif parts == [".zemi", "agent"] && req.method == "POST"
+        return hosted_agent_response(kb, req, project)
     end
     parts == [".zemi", "ended"] && return hosted_ended_response(get(params, "why", ""))
     caller = hosted_caller(kb, req, project)
