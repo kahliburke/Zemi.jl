@@ -426,7 +426,7 @@ end
 
 # The notebooks a hosted project's hub keeps, for its page (hosted_slate.jl).
 route!("GET", "/api/projects/:key/collab/notebooks"; need = "tasks.edit", project = CONTRIBUTE) do c
-    (; hosted_project_notebooks(c.kb, c[:key])..., removed = removed_notebooks(c.kb, c[:key]))
+    (; hosted_project_notebooks(c.kb, c[:key])..., removed = removed_notebooks(c.kb, c[:key]), kb = c.kb.config.shared.base_url)
 end
 
 # A hosted notebook's revisions, the change one made, and putting one back (notebook_store.jl).

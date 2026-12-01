@@ -7,12 +7,13 @@
 -->
 <script setup lang="ts">
 import { ref, computed, onMounted, onUnmounted } from 'vue'
-import { getJSON, post, onLive, every } from './kbApi'
+import { getJSON, post, onLive, every, api } from './kbApi'
 import { clock } from './kbFormat'
 import { projectHref } from './kbLinks'
+import { myHub, changeHub, hubJoin } from './kbHub'
 import KBWorking from './KBWorking.vue'
 
-type Notebook = { name: string; title: string; changed: number; people: string[]; open: string }
+type Notebook = { name: string; title: string; changed: number; people: string[]; open: string; document: string }
 type Revision = { id: number; at: string; hash: string; people: string[]; restored: number; removed: boolean }
 type Removed = { path: string; at: string }
 const project = ref('')
@@ -29,6 +30,10 @@ const shown = ref(0)
 const diff = ref<string | null>(null)
 const busy = ref(false)
 
+// The knowledge base's address, as it says it, which a person's own hub joins the notebook's room at.
+const kbAddress = ref('')
+const ownJoin = (n: Notebook) => hubJoin(kbAddress.value || api.value || location.origin, project.value, n.document, n.title || n.name)
+
 const fromHash = () => (location.hash.slice(1).toUpperCase().match(/^[A-Z][A-Z0-9]*$/) || [''])[0]
 async function load() {
   if (!project.value) { loaded.value = true; return }
@@ -36,6 +41,7 @@ async function load() {
     const r = await getJSON(`/api/projects/${encodeURIComponent(project.value)}/collab/notebooks`)
     hosted.value = r.hosted; asleep.value = !!r.asleep; notebooks.value = r.notebooks; fresh.value = r.new; error.value = r.error
     removed.value = r.removed || []
+    kbAddress.value = r.kb || ''
   } catch (e: any) { hosted.value = false; error.value = e.message }
   loaded.value = true
 }
@@ -72,7 +78,7 @@ async function restore(r: Revision) {
 }
 // The hub's notebooks, then the files taken away, which can be put back from their history.
 const rows = computed(() => [...notebooks.value.map(n => ({ ...n, gone: '' })),
-  ...removed.value.map(r => ({ name: r.path, title: '', changed: 0, people: [] as string[], open: '', gone: r.at }))])
+  ...removed.value.map(r => ({ name: r.path, title: '', changed: 0, people: [] as string[], open: '', document: '', gone: r.at }))])
 const restoredAt = (id: number) => history.value?.revisions.find(x => x.id === id)?.at
 const diffLines = computed(() => (diff.value ?? '').split('\n').map(l => ({ text: l,
   cls: /^(\+\+\+ |--- )/.test(l) ? 'file' : l.startsWith('+') ? 'add' : l.startsWith('-') ? 'del' : l.startsWith('@@') ? 'hunk' : '' })))
@@ -91,6 +97,8 @@ const diffLines = computed(() => (diff.value ?? '').split('\n').map(l => ({ text
       <h2 class="kbpn-h2">Being worked on</h2>
       <KBWorking :project="project" />
       <h2 class="kbpn-h2">Kept on the project's hub</h2>
+      <p v-if="hosted" class="kb-dim kbpn-sub">Open one in the browser, or in your own Slate hub (<code>{{ myHub }}</code>
+        <button class="kb-link kbpn-change" @click="changeHub">change</button>), where its cells can run on your machine or the project's server.</p>
     </template>
     <p v-if="!loaded" class="kb-dim">Loading…</p>
     <p v-else-if="!project" class="kb-dim">No project named in the address.</p>
@@ -105,6 +113,9 @@ const diffLines = computed(() => (diff.value ?? '').split('\n').map(l => ({ text
           <span class="kbpn-file">{{ n.gone ? 'taken away' : n.name }}</span>
           <span class="kbpn-who"><template v-if="n.people.length"><span class="kbpn-dot" aria-hidden="true"></span>{{ n.people.join(', ') }}</template></span>
           <span class="kb-dim kbpn-when">{{ n.gone ? clock(n.gone) : when(n.changed) }}</span>
+          <a v-if="n.document" class="kbpn-small kbpn-own" :href="ownJoin(n)" target="_blank" rel="noopener"
+             title="Join it from your own Slate hub">Open in my hub</a>
+          <span v-else></span>
           <button class="kbpn-small" :aria-expanded="history?.path === n.name" @click="openHistory(n.name)">History</button>
         </div>
         <section v-if="history?.path === n.name" class="kbpn-history" :aria-label="`The history of ${n.name}`">
@@ -138,8 +149,10 @@ const diffLines = computed(() => (diff.value ?? '').split('\n').map(l => ({ text
 .kbpn-list { list-style: none; margin: 0; padding: 0; }
 .kbpn-item { border-top: 1px solid var(--vp-c-divider); }
 .kbpn-item:first-child { border-top: 0; }
-.kbpn-row { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 1.2fr) minmax(0, 1.5fr) auto auto; gap: 0.8rem; align-items: center;
+.kbpn-row { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 1.2fr) minmax(0, 1.5fr) auto auto auto; gap: 0.8rem; align-items: center;
   padding: 0.6rem 0; }
+.kbpn-own { text-decoration: none; color: inherit; white-space: nowrap; }
+.kbpn-change { font-size: inherit; }
 .kbpn-small { font-size: 0.82rem; padding: 0.15rem 0.6rem; border: 1px solid var(--vp-c-divider); border-radius: 6px; background: var(--vp-c-bg-soft); cursor: pointer; }
 .kbpn-small:disabled { opacity: 0.5; cursor: default; }
 .kbpn-history { margin: 0 0 0.8rem; padding: 0.6rem 0.8rem; border: 1px solid var(--vp-c-divider); border-radius: 10px; }
@@ -162,5 +175,5 @@ const diffLines = computed(() => (diff.value ?? '').split('\n').map(l => ({ text
 .kbpn-who { display: flex; align-items: center; gap: 0.4rem; color: var(--vp-c-text-1); font-size: 0.9rem; }
 .kbpn-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--vp-c-green-1, #3fb950); }
 .kbpn-when { font-size: 0.85rem; white-space: nowrap; }
-@media (max-width: 640px) { .kbpn-row { grid-template-columns: minmax(0, 1fr) auto auto; } .kbpn-revbtn { grid-template-columns: 7.5rem minmax(0, 1fr); } .kbpn-revwho { display: none; } .kbpn-file, .kbpn-who { display: none; } }
+@media (max-width: 640px) { .kbpn-row { grid-template-columns: minmax(0, 1fr) auto auto auto; } .kbpn-revbtn { grid-template-columns: 7.5rem minmax(0, 1fr); } .kbpn-revwho { display: none; } .kbpn-file, .kbpn-who { display: none; } }
 </style>

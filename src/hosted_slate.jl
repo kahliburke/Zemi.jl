@@ -123,8 +123,9 @@ end
     hosted_project_notebooks(kb, project) -> NamedTuple
 
 The notebooks `project`'s hosted hub keeps, as its front page lists them, for the project's page:
-`(; hosted, asleep, notebooks, new, error)`, each notebook `(; name, title, changed, people, open)`,
-`open` the address that signs its viewer in at the hub and opens it there, and `new` where a new one
+`(; hosted, asleep, notebooks, new, error)`, each notebook `(; name, title, changed, people, open, document)`,
+`open` the address that signs its viewer in at the hub and opens it there, `document` its document id
+(its room's name; `""` where it has none or its file is not this machine's), and `new` where a new one
 is made. The hub is asked at its address on this machine (`[slate.hosted] hubs`). A hub the knowledge
 base runs may be `asleep`, its container stopped: its notebooks are then read from its box, and
 opening one starts it.
@@ -133,8 +134,10 @@ function hosted_project_notebooks(kb::KB, project::AbstractString)
     s, p = hosted_slate(kb), uppercase(strip(project))
     (s === nothing || !(p in s.projects)) && return (; hosted = false, asleep = false, notebooks = Any[], new = "", error = "")
     enter(path) = kb.config.shared.base_url * "/hosted/enter?to=" * HTTP.escapeuri("https://$(slate_host(s, p))$path")
+    # Its document id, the name of its room, from its file in the box where the knowledge base runs the hub.
+    docid(n) = s.containers === nothing ? "" : _notebook_docid(joinpath(hub_box(s.containers, p), "notebooks", p, String(n)))
     entry(n, title, changed, people) = (; name = String(n), title = String(title), changed = Float64(changed), people = String.(people),
-                                         open = enter("/hosted/open?name=" * HTTP.escapeuri(String(n))))
+                                         open = enter("/hosted/open?name=" * HTTP.escapeuri(String(n))), document = docid(n))
     isempty(get(s.hubs, p, "")) &&
         return (; hosted = true, asleep = false, notebooks = Any[], new = enter("/#new"), error = "Its hub's address on this machine is not configured")
     a = hub_answer(s, p)
@@ -149,6 +152,16 @@ function hosted_project_notebooks(kb::KB, project::AbstractString)
     nbs = [entry(n["name"], get(n, "title", ""), get(n, "changed", 0), get(n, "people", String[]))
            for n in get(a, "notebooks", Any[]) if n isa AbstractDict && haskey(n, "name")]
     return (; hosted = true, asleep = false, notebooks = nbs, new = enter("/#new"), error = "")
+end
+
+# A Slate notebook's document id, from its settings footer (`#   docid = …`); "" without one or a file to read.
+function _notebook_docid(path::AbstractString)
+    isfile(path) || return ""
+    for line in eachline(path)
+        m = match(r"^#\s+docid\s*=\s*([A-Za-z0-9][A-Za-z0-9._:-]*)\s*$", line)
+        m === nothing || return String(m.captures[1])
+    end
+    return ""
 end
 
 # A notebook file's first Markdown heading, its title as the hub would show it; "" without one.

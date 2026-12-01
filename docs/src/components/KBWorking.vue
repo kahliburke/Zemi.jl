@@ -11,6 +11,7 @@ import { ref, computed } from 'vue'
 import { getJSON, post, onLive, every, api } from './kbApi'
 import { clock, plural } from './kbFormat'
 import { projectHref, pageLink } from './kbLinks'
+import { myHub, changeHub, hubJoin } from './kbHub'
 
 type Person = { name: string; since: string }
 type Card = { project: string; room: string; document: string; title: string; people: Person[]; others: number; server: boolean;
@@ -37,18 +38,10 @@ async function load() {
 }
 onLive(async () => { await load(); return every(15_000, load) })
 
-// The visitor's own Slate hub, where "Open in my hub" goes: remembered in this browser.
-const HUB_KEY = 'zemiSlateHub'
-const myHub = ref(typeof localStorage === 'undefined' ? 'http://localhost:8765' : (localStorage.getItem(HUB_KEY) || 'http://localhost:8765'))
-function changeHub() {
-  const v = prompt('The address of your own Slate hub', myHub.value)
-  if (v && /^https?:\/\//.test(v.trim())) { myHub.value = v.trim().replace(/\/+$/, ''); localStorage.setItem(HUB_KEY, myHub.value) }
-}
 // The knowledge base's address, as it says it (the site may be served from elsewhere, as in development).
 const kbAddress = ref('')
 const kbBase = () => kbAddress.value || api.value || location.origin
-const ownJoin = (c: Card) => `${myHub.value}/collab/join?kb=${encodeURIComponent(kbBase())}&project=${encodeURIComponent(c.project)}` +
-  `&document=${encodeURIComponent(c.document)}&title=${encodeURIComponent(c.title)}`
+const ownJoin = (c: Card) => hubJoin(kbBase(), c.project, c.document, c.title)
 
 // Asking to join, by room: waiting for its people, then their answer.
 const asks = ref<Record<string, 'waiting' | 'yes' | 'no' | 'gone' | 'error'>>({})
@@ -110,7 +103,11 @@ const working = computed(() => cards.value.reduce((n, c) => n + c.people.length 
               </template>
               <div v-if="c.drop_in !== 'no'" class="kbw-actions">
                 <template v-if="mayOpen(c)">
-                  <a v-if="c.join" class="kb-primary kbw-join" :href="c.join" target="_blank" rel="noopener">Drop in</a>
+                  <template v-if="c.join">
+                    <a class="kb-primary kbw-join" :href="c.join" target="_blank" rel="noopener" title="Open it on the project's hub, in the browser">Drop in</a>
+                    <a class="kbw-join kbw-second" :href="ownJoin(c)" target="_blank" rel="noopener"
+                       title="Join it from your own Slate hub: cells can run on your machine or the project's server">Open in my hub</a>
+                  </template>
                   <template v-else>
                     <a class="kb-primary kbw-join" :href="ownJoin(c)" target="_blank" rel="noopener" title="Join it in your own Slate hub">Open in my hub</a>
                     <a v-if="c.server_join" class="kbw-join kbw-second" :href="c.server_join" target="_blank" rel="noopener"
