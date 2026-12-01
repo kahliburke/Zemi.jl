@@ -100,13 +100,14 @@ function collab_unsubscribe!(p::CollabPeer, topic::AbstractString)
 end
 
 """
-    collab_message!(p, raw)
+    collab_message!(p, raw; kb = nothing)
 
 Act on one message from peer `p`, as y-webrtc's signaling server does: `subscribe` and
 `unsubscribe` to the room's topics, `publish` to a topic it is subscribed to (sent on to its other
-subscribers, with `clients`, how many there are), and `ping`. Anything else is ignored.
+subscribers, with `clients`, how many there are), and `ping`. With `kb`, also the project's chat
+(`chat`, `chat-history`, `chat-delete`, `chat-seen`; see project_chat.jl). Anything else is ignored.
 """
-function collab_message!(p::CollabPeer, raw)
+function collab_message!(p::CollabPeer, raw; kb::Union{KB,Nothing} = nothing)
     m = try JSON.parse(raw isa AbstractString ? raw : String(copy(raw))) catch; nothing end
     m isa AbstractDict || return
     kind = get(m, "type", "")
@@ -142,6 +143,8 @@ function collab_message!(p::CollabPeer, raw)
         collab_send(p, """{"type":"pong"}""")
     elseif kind == "knock-answer"                 # someone in the room answers an ask to join (working_now.jl)
         knock_answered!(p, string(get(m, "id", "")), string(get(m, "answer", "")))
+    elseif kb !== nothing && kind in ("chat", "chat-history", "chat-delete", "chat-seen")
+        collab_chat!(kb, p, m)
     end
 end
 
@@ -166,7 +169,7 @@ function collab_socket(kb::KB, stream::HTTP.Stream)
         lock(() -> push!(COLLAB_PEERS, p), COLLAB_LOCK)
         try
             for raw in ws
-                collab_message!(p, raw)
+                collab_message!(p, raw; kb)
             end
         catch e
             e isa HTTP.WebSockets.WebSocketError || @warn "A collaboration socket failed" room = t.room exception = e

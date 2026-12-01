@@ -3391,6 +3391,119 @@ end
     end
 end
 
+@zset "a project's chat, in its own thread and each notebook's, beside the notebook and on the project's page" begin
+    sh = shared_config(sign_up = :open, default_role = "Reader")
+    kb = open_kb(temp_config(; shared = sh, layers = Layer[], slate = K.SlateConfig(shared = true)))
+    K.ensure_roles!(kb)
+    account(email) = (uid = K.sign_in!(kb, sh, "Campus", email; email, verified = true); K.set_roles!(kb, uid, ["Learner"]); uid)
+    as(uid) = K.session_caller(kb, K.start_session!(kb, uid, sh))
+    ada, bea, cy, dee, eve = account("ada@x.org"), account("bea@x.org"), account("cy@x.org"), account("dee@x.org"), account("eve@x.org")
+    K.create_project!(kb, "Reefs"; key = "RF", owner = ada, by = K.person("Ada"))
+    foreach(u -> K.set_member!(kb, "RF", u, "contributor"), (bea, cy))
+    K.set_member!(kb, "RF", dee, "viewer")
+    name(u) = K.chat_author(as(u))
+    # The project's own thread: read by whoever sees the project, written by its contributors.
+    m = K.post_message!(kb, as(ada), "rf", "", "Morning all")
+    @test m["author"] == name(ada) && m["thread"] == "" && m["project"] == "RF" && !m["agent"]
+    @test only(K.chat_messages(kb, as(dee), "RF", "").messages)["text"] == "Morning all"
+    @test_throws K.Refusal K.post_message!(kb, as(dee), "RF", "", "Hello")
+    @test_throws K.Refusal K.chat_messages(kb, as(eve), "RF", "")
+    @test_throws ErrorException K.post_message!(kb, as(ada), "RF", "", "   ")
+    @test_throws ErrorException K.post_message!(kb, as(ada), "RF", "", "x"^(K.CHAT_TEXT_MAX + 1))
+    # A notebook's thread is its room's: contributors only, and a message may point at one of its cells.
+    n = K.post_message!(kb, as(bea), "RF", "doc-1", "Look at the fit"; cell = "fit")
+    @test n["cell"] == "fit" && n["thread"] == "doc-1"
+    @test_throws K.Refusal K.chat_messages(kb, as(dee), "RF", "doc-1")
+    @test_throws ErrorException K.post_message!(kb, as(ada), "RF", "", "x"; cell = "fit")
+    # A notebook shared with chosen people keeps its thread to them.
+    K.room_notebook!(kb, as(ada), "RF", "doc-2"; title = "Draft", hub = "own")
+    K.set_room_members!(kb, as(ada), "RF", "doc-2", [bea])
+    K.post_message!(kb, as(bea), "RF", "doc-2", "Just us")
+    @test_throws K.Refusal K.chat_messages(kb, as(cy), "RF", "doc-2")
+    @test [t["thread"] for t in K.chat_threads(kb, as(cy), "RF")] == ["", "doc-1"]
+    ts = K.chat_threads(kb, as(bea), "RF")
+    @test [t["thread"] for t in ts] == ["", "doc-2", "doc-1"] && ts[2]["title"] == "Draft" && ts[2]["latest"]["text"] == "Just us"
+    # Unread: others' messages after what one read last.
+    @test K.chat_unread(kb, as(ada), "RF", "doc-1") == 1 && K.chat_unread(kb, as(ada), "RF", "") == 0
+    K.chat_seen!(kb, as(ada), "RF", "doc-1", n["id"])
+    @test K.chat_unread(kb, as(ada), "RF", "doc-1") == 0
+    # Read back a page at a time, oldest first.
+    foreach(i -> K.post_message!(kb, as(cy), "RF", "", "note $i"), 1:60)
+    r = K.chat_messages(kb, as(ada), "RF", "")
+    @test length(r.messages) == K.CHAT_PAGE && r.more && r.messages[end]["text"] == "note 60"
+    earlier = K.chat_messages(kb, as(ada), "RF", ""; before = r.messages[1]["id"])
+    @test length(earlier.messages) == 11 && !earlier.more && earlier.messages[1]["text"] == "Morning all"
+    @test [x["text"] for x in K.chat_messages(kb, as(ada), "RF", ""; after = r.messages[end - 1]["id"]).messages] == ["note 60"]
+    # Only its author deletes a message; it keeps its place, without its text.
+    @test_throws K.Refusal K.delete_message!(kb, as(bea), m["id"])
+    d = K.delete_message!(kb, as(ada), m["id"])
+    @test d["deleted"] && d["text"] == ""
+    @test K.chat_messages(kb, as(cy), "RF", ""; before = r.messages[1]["id"]).messages[1]["deleted"]
+    # An agent posts for its person, under its own name, and the person deletes it.
+    a = K.post_message!(kb, as(ada), "RF", "doc-1", "Fitted again"; agent = "Claude for Ada")
+    @test a["author"] == "Claude for Ada" && a["agent"] && a["user_id"] == ada
+    @test K.delete_message!(kb, as(ada), a["id"])["deleted"]
+    # The project's page waits on its chat's version.
+    v = K.chat_version("RF")
+    waiting = @async K.wait_chat("RF", v; timeout = 5)
+    K.post_message!(kb, as(bea), "RF", "", "Again")
+    @test fetch(waiting) == v + 1 && K.wait_chat("RF", v + 1; timeout = 0.2) == v + 1
+    # A conversation is kept as a record of the project; the chat stays as it was.
+    id = K.chat_record!(kb, as(bea), "RF", "doc-1")
+    rec = K.JSON.json(K.record_document(kb, id))
+    @test occursin("Look at the fit", rec) && occursin("on cell `fit`", rec) && !occursin("Fitted again", rec)
+    @test length(K.chat_messages(kb, as(bea), "RF", "doc-1").messages) == 2
+    @test_throws K.Refusal K.chat_record!(kb, as(dee), "RF", "")
+
+    # Beside the notebook: a page posts over its room's socket, as the person its ticket is for.
+    ticket(u, doc) = K.collab_ticket!(kb, as(u), "RF", doc).ticket
+    server = K.HTTP.listen!(K.service_handler(kb, req -> K.HTTP.Response(200, "plain")), "127.0.0.1", 0)
+    function page(tk, doc)
+        ready, inbox = Channel{Any}(1), Channel{Any}(100)
+        @async try
+            K.HTTP.WebSockets.open("ws://127.0.0.1:$(K.HTTP.port(server))/api/collab?ticket=$tk") do ws
+                put!(ready, ws)
+                for x in ws; put!(inbox, K.JSON.parse(String(x))); end
+            end
+        catch e
+            isready(ready) || put!(ready, e)
+        end
+        ws = take!(ready)
+        K.HTTP.WebSockets.send(ws, K.JSON.json(Dict("type" => "subscribe", "topics" => ["RF/$doc", "RF/$doc#chat"])))
+        return ws, inbox
+    end
+    heard(inbox, kind) = timedwait(() -> isready(inbox), 5.0) == :ok ? (x = take!(inbox); x["type"] == kind ? x : heard(inbox, kind)) : nothing
+    try
+        pa, ain = page(ticket(ada, "doc-1"), "doc-1")
+        pb, bin = page(ticket(bea, "doc-1"), "doc-1")
+        pc, cin = page(ticket(cy, "doc-3"), "doc-3")
+        sleep(0.3)
+        K.HTTP.WebSockets.send(pa, K.JSON.json(Dict("type" => "chat", "thread" => "notebook", "text" => "From the page", "author" => "Mallory")))
+        got = heard(bin, "chat")
+        @test got !== nothing && got["message"]["author"] == name(ada) && got["message"]["text"] == "From the page" && got["message"]["thread"] == "doc-1"
+        # The project's own thread reaches every room of the project; a notebook's, its room alone.
+        K.HTTP.WebSockets.send(pa, K.JSON.json(Dict("type" => "chat", "thread" => "", "text" => "To everyone")))
+        got = heard(cin, "chat")
+        @test got !== nothing && got["message"]["text"] == "To everyone"
+        # The thread so far, with what is unread, over the socket.
+        K.HTTP.WebSockets.send(pb, K.JSON.json(Dict("type" => "chat-history", "thread" => "notebook")))
+        h = heard(bin, "chat-history")
+        @test h !== nothing && h["thread"] == "doc-1" && "From the page" in [x["text"] for x in h["messages"]]
+        @test h["unread"]["notebook"] >= 1
+        # A page deletes only what its person wrote.
+        mine = K.chat_messages(kb, as(ada), "RF", "doc-1").messages[end]
+        K.HTTP.WebSockets.send(pb, K.JSON.json(Dict("type" => "chat-delete", "id" => mine["id"])))
+        @test heard(bin, "chat-error") !== nothing
+        K.HTTP.WebSockets.send(pa, K.JSON.json(Dict("type" => "chat-delete", "id" => mine["id"])))
+        got = heard(bin, "chat-deleted")
+        @test got !== nothing && got["message"]["id"] == mine["id"] && got["message"]["deleted"]
+        foreach(close, (pa, pb, pc))
+    finally
+        close(server)
+        close(kb)
+    end
+end
+
 @zset "who is working on which notebook, as each person and notebook lets it be seen" begin
     sh = shared_config(sign_up = :open, default_role = "Reader")
     kb = open_kb(temp_config(; shared = sh, layers = Layer[], slate = K.SlateConfig(shared = true)))
