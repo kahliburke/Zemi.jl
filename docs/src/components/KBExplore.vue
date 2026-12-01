@@ -602,10 +602,13 @@ function graphData() {
     return o
   })
   const ids = new Set(nodes.map(n => n.id))
-  const links: GLink[] = []
+  // A node with no place by meaning stands by what it links to, whether or not those links are drawn.
+  const links: GLink[] = [], placing: GLink[] = []
   for (const [i, j, kind] of g.links) {
     const a = g.nodes[i].id, b = g.nodes[j].id
-    if (ids.has(a) && ids.has(b) && shownLinks.value.includes(kind)) links.push({ source: a, target: b, kind })
+    if (!ids.has(a) || !ids.has(b)) continue
+    placing.push({ source: a, target: b, kind })
+    if (shownLinks.value.includes(kind)) links.push({ source: a, target: b, kind })
   }
   for (const [i, j, s, linked] of g.similar) {
     const a = g.nodes[i].id, b = g.nodes[j].id
@@ -613,7 +616,7 @@ function graphData() {
     if (showUnlinked.value && !linked && s >= threshold.value && ids.has(a) && ids.has(b))
       links.push({ source: a, target: b, kind: 'similar', similarity: s })
   }
-  placeTheRest(nodes, links, deep)
+  placeTheRest(nodes, placing, deep)
   crowd = measureRoom(nodes, deep)
   return { nodes, links }
 }
