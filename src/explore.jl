@@ -756,7 +756,7 @@ function explore_graph(kb::KB, caller::Caller; center::AbstractString = "", dept
             end
             ismissing(r.target) && continue
             t = String(r.target)
-            String(r.kind) == "finding" ? push!(E, (ref, uppercase(t), "evidence")) : shown(t) && push!(E, (ref, t, "evidence"))
+            String(r.kind) in ("finding", "task") ? push!(E, (ref, uppercase(t), "evidence")) : shown(t) && push!(E, (ref, t, "evidence"))
         end
     end
     if "task" in kinds && "task" in links && !isempty(projects)
@@ -772,6 +772,23 @@ function explore_graph(kb::KB, caller::Caller; center::AbstractString = "", dept
             push!(E, (ref, String(r.target), "task"))
         end
     end
+    filter!(e -> (shown(e[1]) || haskey(extra, e[1])) && (shown(e[2]) || haskey(extra, e[2])), E)
+    # A finding or task is drawn beside the documents its links reach, through other findings and tasks
+    # too; one whose links reach none has no place on the map, and is left out.
+    reach = Dict{String,Vector{String}}()
+    for (a, b, _) in E
+        push!(get!(Vector{String}, reach, a), b); push!(get!(Vector{String}, reach, b), a)
+    end
+    placed = Set{String}(a for a in keys(docs) if shown(a))
+    found = Set{String}()
+    frontier = [x for x in keys(extra) if any(in(placed), get(reach, x, ()))]
+    while !isempty(frontier)
+        x = pop!(frontier)
+        x in found && continue
+        push!(found, x)
+        append!(frontier, (y for y in get(reach, x, ()) if haskey(extra, y) && !(y in found)))
+    end
+    filter!(kv -> first(kv) in found, extra)
     filter!(e -> (shown(e[1]) || haskey(extra, e[1])) && (shown(e[2]) || haskey(extra, e[2])), E)
     linked = Set{Tuple{String,String}}()
     for (a, b, _) in E

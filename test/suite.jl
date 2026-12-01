@@ -3330,6 +3330,17 @@ end
     @test f == "RF-F1" && "RF-F1" in ids(g) && ("2401.00002", "RF-F1") in pairs(g, "links")
     @test !("RF-F1" in ids(graph(as(bea))))
     @test ids(graph(as(ada); project = "RF")) == Set(["RF-F1", "2401.00002"])
+    # A finding resting on a task or on another finding stands beside the documents those reach; findings
+    # whose links reach no document have no place on the map and are left out.
+    t = K.create_task!(kb, "RF", "Count the reefs"; by = me)
+    K.link_task!(kb, t, "paper", "2401.00002"; by = me)
+    on_task = K.create_finding!(kb, "RF", "Counting takes a day"; task = t, by = me)
+    on_finding = K.create_finding!(kb, "RF", "Surveys stay fast"; evidence = [(; kind = "finding", target = f)], by = me)
+    lone = K.create_finding!(kb, "RF", "Reefs are loud"; by = me)
+    on_lone = K.create_finding!(kb, "RF", "So are their fish"; evidence = [(; kind = "finding", target = lone)], by = me)
+    g = graph(as(ada); kinds = ("paper", "record", "code", "resource", "finding", "task"))     # as the explore page asks
+    @test issubset([t, on_task, on_finding], ids(g)) && isdisjoint([lone, on_lone], ids(g))
+    @test Tuple(sort([t, on_task])) in pairs(g, "links") && Tuple(sort([f, on_finding])) in pairs(g, "links")
     # A document's card: a paper's own details, a watched paper's from the watch; another's note is none.
     K.execute!(kb, "UPDATE papers SET abstract = 'Surveys, fast.' WHERE doc_id = '2401.00002'")
     K.execute!(kb, """INSERT INTO watch (doc_id, title, authors, abstract, published, category, score, area, area_score, nearest, found_at)
