@@ -28,7 +28,8 @@ end
 
 port = parse(Int, get(ENV, "HUB_PORT", "8795"))
 h = S.start_hub(; host = "0.0.0.0", port)
-KaimonSlate._LIVE_PORT[] = port                      # the tools talk to this hub
+KaimonSlate._HUB[] = h                               # the tools work on this hub's notebooks
+KaimonSlate._LIVE_PORT[] = port
 const TOOLS = Dict(t.name => t for t in KaimonSlate.create_tools(HostedTools.GateTool))
 # (A Slate from before agents' tools has no route for them: the hub runs without.)
 isdefined(S, :HOSTED_TOOLS) &&
