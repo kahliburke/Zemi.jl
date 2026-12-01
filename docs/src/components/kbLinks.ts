@@ -48,6 +48,8 @@ export const manageHref = (id: string) => `${kbPage('manage')}?id=${encodeURICom
 
 /** A project's board. */
 export const projectHref = (key: string) => `${pageLink('/projects')}#${key}`
+// A project's board with its chat open on a thread: the project's own (`''`), or a notebook's, by its document id.
+export const projectChatHref = (key: string, thread = '') => `${pageLink('/projects')}?chat=${encodeURIComponent(thread)}#${key}`
 /** A hosted project's notebooks, on their own page. */
 export const projectNotebooksHref = (key: string) => `${pageLink('/project-notebooks')}#${key}`
 /** A task, open on its project's board. */

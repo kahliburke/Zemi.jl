@@ -19,6 +19,7 @@ import KBProjectReview from './KBProjectReview.vue'
 import KBMembers from './KBMembers.vue'
 import KBRecordUpload from './KBRecordUpload.vue'
 import KBLibrary from './KBLibrary.vue'
+import KBProjectChat from './KBProjectChat.vue'
 import KBProjectCodebases, { type ProjectCodebase, type ProjectOrg } from './KBProjectCodebases.vue'
 import { sourceHref, onTaskRef, setCodebase, setPeople, plainRefs } from './kbRefs'
 import { findingHref, recordHref, kbPage, taskHref, projectNotebooksHref } from './kbLinks'
@@ -62,9 +63,13 @@ const open = ref<Full | null>(null)
 // Room on the board for the docked task panel: what the panel covers past the page's own margin.
 const page = ref<HTMLElement | null>(null)
 const room = ref({ right: 0, bottom: 0 })
-function makeRoom(space: { right: number; bottom: number }) {
+// Each docked panel's space (the open task's, the chat's); the page makes room for the largest.
+const spaces = new Map<string, { right: number; bottom: number }>()
+function makeRoom(space: { right: number; bottom: number }, dock = 'task') {
+  spaces.set(dock, space)
+  const right = Math.max(0, ...[...spaces.values()].map(s => s.right)), bottom = Math.max(0, ...[...spaces.values()].map(s => s.bottom))
   const beside = page.value ? window.innerWidth - page.value.getBoundingClientRect().right : 0
-  room.value = { right: space.right && Math.max(0, space.right - beside) + 16, bottom: space.bottom && space.bottom + 16 }
+  room.value = { right: right && Math.max(0, right - beside) + 16, bottom: bottom && bottom + 16 }
 }
 const error = ref('')
 const milestone = ref('')
@@ -556,6 +561,16 @@ async function loadDeclined() { try { declined.value = await getJSON(`/api/proje
 const toggleDeclined = () => declined.value ? (declined.value = null) : loadDeclined()
 // The project's library (KBLibrary): the papers, notebooks and codebases it works from.
 const library = ref(false)
+// The project's chat (KBProjectChat): open or not, on which thread, and how much is unread. The
+// address opens it on a thread: `?chat=` for the project's own, `?chat=<notebook's document id>`.
+const chatOpen = ref(false)
+const chatThread = ref<string | undefined>(undefined)
+const chatUnread = ref(0)
+if (typeof location !== 'undefined') {
+  const c = new URLSearchParams(location.search).get('chat')
+  if (c !== null) { chatOpen.value = true; chatThread.value = c }
+}
+function closeChat() { chatOpen.value = false; makeRoom({ right: 0, bottom: 0 }, 'chat') }
 // A project whose notebooks a hub here keeps has a Notebooks view, a page of its own, with how many.
 const hostedNotebooks = ref<{ n: number } | null>(null)
 async function loadHostedNotebooks(k: string) {
@@ -1289,6 +1304,8 @@ function keepRecordsOpen(open: boolean) {
           <button class="kbp-view" @click="reviewing = true"><KBIcon name="chart" :size="16" />Review</button>
           <a class="kbp-view" :href="findingHref(key)"><KBIcon name="finding" :size="16" />Findings<span v-if="board.findings" class="kbp-view-n">{{ board.findings }}</span></a>
           <button class="kbp-view" @click="library = true"><KBIcon name="library" :size="16" />Library</button>
+          <button class="kbp-view" :class="{ on: chatOpen }" :aria-pressed="chatOpen" title="The project's chat, and each notebook's"
+                  @click="chatOpen ? closeChat() : (chatOpen = true)"><KBIcon name="chat" :size="16" />Chat<span v-if="chatUnread" class="kbp-view-n">{{ chatUnread }}</span></button>
           <a v-if="hostedNotebooks" class="kbp-view" :href="projectNotebooksHref(key)"><KBIcon name="notebook" :size="16" />Notebooks<span v-if="hostedNotebooks.n" class="kbp-view-n">{{ hostedNotebooks.n }}</span></a>
           <button v-if="!focus" class="kbp-view" :class="{ on: declined }" :aria-pressed="!!declined" @click="toggleDeclined"><KBIcon name="block" :size="16" />Declined</button>
         </nav>
@@ -1491,6 +1508,8 @@ function keepRecordsOpen(open: boolean) {
                        @open="r => { reviewing = false; openRef(r) }" @changed="loadBoard" @library="reviewing = false; library = true" />
       <KBLibrary v-if="library" :project="key" :editable="editable" @close="library = false"
                  @open="r => { library = false; openRef(r) }" />
+      <KBProjectChat v-if="board" :project="key" :open="chatOpen" :editable="editable" :thread="chatThread"
+                     @close="closeChat" @unread="n => (chatUnread = n)" @space="s => makeRoom(s, 'chat')" />
 
       <div v-if="declined && !focus" class="kbp-archive">
         <h3>Declined <span class="kb-dim kbp-dim">{{ declined.length }}</span></h3>

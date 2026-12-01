@@ -10,12 +10,12 @@ import KBNeedsService from './KBNeedsService.vue'
 import { ref, computed } from 'vue'
 import { getJSON, post, onLive, every, api } from './kbApi'
 import { clock, plural } from './kbFormat'
-import { projectHref, pageLink } from './kbLinks'
+import { projectHref, pageLink, projectChatHref } from './kbLinks'
 import { myHub, changeHub, hubJoin } from './kbHub'
 
 type Person = { name: string; since: string }
 type Card = { project: string; room: string; document: string; title: string; people: Person[]; others: number; server: boolean;
-              changed_at: string; drop_in: 'no' | 'ask' | 'open'; hub: string; address: string; join: string; server_join: string;
+              changed_at: string; drop_in: 'no' | 'ask' | 'open'; hub: string; address: string; join: string; server_join: string; unread?: number;
               details: { outline: string[]; shot: boolean; contributors: string[] } | null }
 const props = defineProps<{ project?: string }>()
 const on = ref(true)
@@ -94,7 +94,8 @@ const working = computed(() => cards.value.reduce((n, c) => n + c.people.length 
                 <span v-if="c.server" class="kbw-tag" title="Its project's hosted hub is in it: the notebook runs on the group's server too">server</span>
                 <span v-else-if="c.hub === 'own'" class="kbw-tag" title="It runs on its people's own hubs">on {{ c.people.length === 1 ? `${c.people[0].name}'s` : 'their own' }} hub</span>
               </p>
-              <p v-if="c.changed_at" class="kbw-when kb-dim">changed {{ clock(c.changed_at) }}</p>
+              <p v-if="c.changed_at" class="kbw-when kb-dim">changed {{ clock(c.changed_at) }}
+                · <a class="kbw-chat" :href="projectChatHref(c.project, c.document)" title="This notebook's thread in its project's chat">{{ c.unread ? `${plural(c.unread, 'new message')}` : 'chat' }}</a></p>
               <template v-if="c.details">
                 <ol v-if="c.details.outline.length" class="kbw-outline">
                   <li v-for="(h, i) in c.details.outline.slice(0, 8)" :key="i">{{ h }}</li>
@@ -146,4 +147,5 @@ const working = computed(() => cards.value.reduce((n, c) => n + c.people.length 
 .kbw-second { font-size: 0.85rem; }
 .kbw-asked { font-size: 0.85rem; }
 .kbw-change { font-size: 0.85rem; }
+.kbw-chat { text-decoration: none; }
 </style>

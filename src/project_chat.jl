@@ -295,7 +295,7 @@ route!("POST", "/api/projects/:key/chat"; need = "tasks.edit", project = CONTRIB
     post_message!(c.kb, c.caller, c[:key], String(get(b, "thread", "")), String(get(b, "text", "")); cell = String(get(b, "cell", "")))
 end
 
-route!("DELETE", "/api/projects/:key/chat/:id"; need = "tasks.view", project = VIEW) do c
+route!("POST", "/api/projects/:key/chat/:id/delete"; need = "tasks.view", project = VIEW) do c
     m = delete_message!(c.kb, c.caller, parse(Int, c[:id]))
     m["project"] == uppercase(c[:key]) || not_found("No message $(c[:id]) in $(c[:key])")
     m

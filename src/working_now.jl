@@ -355,8 +355,10 @@ route!("GET", "/api/collab/working"; need = "tasks.view") do c
     # request came to.
     base, host = c.kb.config.shared.base_url, HTTP.header(c.req, "Host", "localhost")
     kb = !isempty(base) ? base : (!isempty(DEV_API[]) && DEV_URL[] == "http://$host") ? DEV_API[] : "http://$host"
+    # What the person has not read of each notebook's thread in its project's chat (project_chat.jl).
+    unread(x) = chat_reads(c.kb, c.caller, x.project, x.document) ? chat_unread(c.kb, c.caller, x.project, x.document) : 0
     (; on, kb, cards = [(; x..., join = x.drop_in == "no" ? "" : join_address(c.kb, x),
-                           server_join = x.drop_in == "no" ? "" : server_join_address(c.kb, x)) for x in cards])
+                           server_join = x.drop_in == "no" ? "" : server_join_address(c.kb, x), unread = unread(x)) for x in cards])
 end
 
 route!("POST", "/api/me/slate"; need = "tasks.view") do c
