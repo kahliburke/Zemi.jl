@@ -278,7 +278,8 @@ Caddy's question before each request to the hub (200 with who is asking, or sent
 is where a page goes once its person can no longer use the hub (`hosted_ended_response`); `ticket`
 is a room ticket for the person, so they join a notebook's room as themselves. With the secret the hub
 shares with the knowledge base, the hub itself is given `hub-ticket`, a ticket to a notebook's room as
-the project's server (its CURVE key, sent with it, vouched for there from then on), `hub-keys`,
+the project's server (its CURVE key, sent with it, vouched for there from then on; the notebook's
+card, sent with it, recorded for Working now), `hub-keys`,
 the keys vouched for in its project's rooms, and `agent`, its Agent panel's calls to Kaimon's agent
 tools (hosted_agents.jl).
 """
@@ -306,7 +307,18 @@ function hosted_response(kb::KB, req::HTTP.Request, parts, params)
         key = string(get(body, "hub_key", ""))
         length(key) == 40 || return json_response(Dict("error" => "A hub key is 40 characters of Z85"); status = 400)
         lock(() -> (HOSTED_HUB_KEYS[project] = key), HOSTED_LOCK)
-        t = collab_ticket!(kb, hosted_server(project), project, string(get(body, "document", "")))
+        doc = string(get(body, "document", ""))
+        t = collab_ticket!(kb, hosted_server(project), project, doc)
+        # What the hub says of the notebook, for Working now (working_now.jl): its title and outline, and
+        # its address on the hub's host, where people drop in.
+        nb = get(body, "notebook", nothing)
+        nb isa AbstractDict && try
+            room_notebook!(kb, hosted_server(project), project, doc; title = string(get(nb, "title", "")),
+                           outline = get(nb, "outline", String[]), show = string(get(nb, "show", "")),
+                           drop_in = string(get(nb, "drop_in", "")), hub = "hosted", address = string(get(nb, "address", "")))
+        catch e
+            @warn "A hosted hub's notebook card was not recorded" project exception = e
+        end
         return json_response(Dict(pairs(t)..., "kb" => base, "project" => project, "hub_keys" => room_hub_keys(kb, project)))
     elseif parts == [".zemi", "hub-keys"] && req.method == "GET"
         hosted_hub_secret(kb, req, project) || return json_response(Dict("error" => "Not this project's hub"); status = 403)

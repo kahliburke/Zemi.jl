@@ -3337,6 +3337,12 @@ end
         keys = K.JSON.parse(String(go(req("GET", "/.zemi/hub-keys"; host, headers = ["X-Zemi-Hub-Secret" => rfsecret])).body))["keys"]
         @test any(k -> k["key"] == hk && k["name"] == "RF server", keys)
         @test any(k -> k.key == hk, K.room_hub_keys(kb, "RF")) && !any(k -> k.key == hk, K.room_hub_keys(kb, "OT"))
+        # With the notebook's card, its room has the title Working now shows, and where to drop in on the hub.
+        r = go(req("POST", "/.zemi/hub-ticket"; host, headers = ["X-Zemi-Hub-Secret" => rfsecret],
+                   body = """{"document":"doc-2","hub_key":"$hk","notebook":{"title":"Reef model","outline":["Data"],"address":"/hosted/open?name=model%2Fmodel.jl"}}"""))
+        @test r.status == 200
+        card = only(K.query(kb, "SELECT title, hub, address FROM room_notebooks WHERE room = ?", ("RF/doc-2",)))
+        @test card.title == "Reef model" && card.hub == "hosted" && card.address == "/hosted/open?name=model%2Fmodel.jl"
         @test go(req("GET", "/.zemi/hub-keys"; host)).status == 403
         @test_throws ErrorException K.collab_ticket!(kb, K.hosted_server("RF"), "OT", "doc-1")
         empty!(K.HOSTED_HUB_KEYS)

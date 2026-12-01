@@ -75,12 +75,14 @@ end
 What `caller`'s page says of the notebook in `document`'s room of `project`, which they contribute to:
 its `title`, `outline` (its section headings), its own `show` and `drop_in` (`""` to leave them to its
 people), where it runs (`hub`: `hosted` or `own`) and, hosted, its `address` on the hub's host. They are
-recorded as one of its contributors.
+recorded as one of its contributors. `caller` may be the project's hosted hub, for a notebook it serves.
 """
 function room_notebook!(kb::KB, caller::Caller, project::AbstractString, document::AbstractString;
                         title::AbstractString = "", outline = String[], show::AbstractString = "",
                         drop_in::AbstractString = "", hub::AbstractString = "", address::AbstractString = "")
-    key = need_project!(kb, caller, project, CONTRIBUTE)
+    # The project's own hosted hub (`hosted_server`) speaks for the notebooks it serves.
+    key = caller.via == :hosted_hub ? (collab_reaches(kb, caller, project) ? uppercase(strip(project)) : error("Not this project's server")) :
+          need_project!(kb, caller, project, CONTRIBUTE)
     doc = strip(document)
     occursin(COLLAB_DOCUMENT, doc) || error("A document's id is letters, digits and . _ : -, up to 128")
     isempty(show) || show in SHOW_LEVELS || error("A notebook's being seen is one of $(join(SHOW_LEVELS, ", ")), or empty")
