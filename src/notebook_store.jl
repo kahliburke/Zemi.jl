@@ -271,7 +271,7 @@ function write_to_box!(hc::HubContainers, project::AbstractString, path::Abstrac
         chmod(incoming, 0o755)
         chmod(joinpath(incoming, "file"), 0o644)
         r = docker("run", "--rm", "--user", "$(hc.uid):$(hc.uid)", "--network", "none", "--cap-drop", "ALL",
-                   "-v", "$incoming:/in:ro", "-v", "$dir:/nb", hc.image,
+                   "-v", "$incoming:/in:ro", "-v", "$dir:/nb", hub_image!(hc),
                    "sh", "-c", "mkdir -p \"\$(dirname \"/nb/\$1\")\" && cp /in/file \"/nb/\$1.part\" && mv \"/nb/\$1.part\" \"/nb/\$1\"", "sh", path)
         r.ok || error("Could not write into the project's box: " * first(r.err, 300))
     finally

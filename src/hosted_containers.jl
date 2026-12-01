@@ -37,6 +37,34 @@ end
 "How the knowledge base asks a hub about its notebooks; replaced in tests."
 const HUB_ANSWERS = Ref{Function}(_hub_answers_http)
 
+"The Dockerfile of the knowledge base's own hub image, run when `[slate.hosted.containers]` names no `image`."
+const HUB_DOCKERFILE = joinpath(HUB_SCRIPTS, "Dockerfile")
+
+"""
+    hub_image(hc) -> String
+
+The image `hc`'s containers run: the one it names, else the knowledge base's own, tagged by its
+Dockerfile's contents, so a changed Dockerfile is built anew and the containers are made from it.
+"""
+hub_image(hc::HubContainers) =
+    isempty(hc.image) ? "zemi-slate-hub:" * bytes2hex(sha256(read(HUB_DOCKERFILE)))[1:12] : hc.image
+
+"Whether `hc`'s image is yet to be built: it is the knowledge base's own, and Docker does not have it."
+hub_image_missing(hc::HubContainers) = isempty(hc.image) && !docker("image", "inspect", hub_image(hc)).ok
+
+const HUB_IMAGE_LOCK = ReentrantLock()
+
+"Build the knowledge base's own hub image if it is the one run and is not built yet; its tag."
+function hub_image!(hc::HubContainers)
+    lock(HUB_IMAGE_LOCK) do
+        if hub_image_missing(hc)
+            r = docker("build", "-t", hub_image(hc), "-f", HUB_DOCKERFILE, HUB_SCRIPTS)
+            r.ok || error("Building the hub's image failed: " * last(r.err, 500))
+        end
+    end
+    return hub_image(hc)
+end
+
 hub_container_name(hc::HubContainers, project::AbstractString) = replace(hc.name, "{project}" => lowercase(String(project)))
 hub_box(hc::HubContainers, project::AbstractString) = joinpath(hc.boxes, lowercase(String(project)))
 
@@ -57,13 +85,13 @@ function hub_docker_args(s::SlateConfig, project::AbstractString, task::Symbol)
     mounts = ["-v", "$(hc.kaimon):/src/Kaimon:ro", "-v", "$(hc.slate):/src/KaimonSlate.jl:ro", "-v", "$HUB_SCRIPTS:/scripts:ro",
               "-v", "$box/env:/env", "-v", "$box/depot:/depot", "-v", "$box/home:/home/slate", "-v", "$box/notebooks:/notebooks"]
     task == :setup && return ["--rm", "--name", name * "-setup", limits..., env..., mounts...,
-                              hc.image, "julia", "--startup-file=no", "/scripts/setup.jl"]
+                              hub_image(hc), "julia", "--startup-file=no", "/scripts/setup.jl"]
     host = slate_host(s, p)
     return ["-d", "--name", name, "--restart", "unless-stopped", "-p", "127.0.0.1:$port:$port", limits..., env..., mounts...,
             "--env-file", joinpath(box, "hub-secret.env"),
             "-e", "KAIMONSLATE_HOSTED_CHECK=https://$host/.zemi/check", "-e", "KAIMONSLATE_ALLOWED_HOSTS=$host",
             "-e", "HUB_PORT=$port", "-e", "HUB_PROJECT=$p", "-e", "KAIMONSLATE_JOIN_DIR=/notebooks/$p/rooms",
-            hc.image, "julia", "--startup-file=no", "/scripts/hub.jl"]
+            hub_image(hc), "julia", "--startup-file=no", "/scripts/hub.jl"]
 end
 
 # ── Each project's hub: its state here, and when it was last used ───────────────────────────────
@@ -72,12 +100,13 @@ const HUB_STATES = Dict{String,NamedTuple}()     # project → (; state, since, 
 const HUB_ACTIVE = Dict{String,Float64}()        # project → when someone last used its hub
 const HUB_LOCK = ReentrantLock()
 
-# Where a start has got to: `:folder`, `:environment` (building it, the first time only), `:container`,
+# Where a start has got to: `:image` (building the hub's image, when it is not built), `:folder`,
+# `:environment` (building it, the first time only), `:container`,
 # then `:loading` (the hub loading in its container), and when the start began.
 const HUB_STEPS = Dict{String,NamedTuple}()     # project → (; step, began)
-_hub_step!(project, step) = lock(() -> (HUB_STEPS[String(project)] = (; step, began = step === :folder ? time() :
+_hub_step!(project, step) = lock(() -> (HUB_STEPS[String(project)] = (; step, began = step === :image ? time() :
                                          get(HUB_STEPS, String(project), (; began = time())).began)), HUB_LOCK)
-hub_step(project::AbstractString) = lock(() -> get(HUB_STEPS, String(project), (; step = :folder, began = time())), HUB_LOCK)
+hub_step(project::AbstractString) = lock(() -> get(HUB_STEPS, String(project), (; step = :image, began = time())), HUB_LOCK)
 
 """
     hub_log_line(hc, project, step) -> String
@@ -126,10 +155,17 @@ function hub_up(s::SlateConfig, project::AbstractString; within::Real = 5)
     return up
 end
 
-"The container's state as Docker has it: \"running\", \"exited\", …, or \"\" when there is none."
+"""
+    container_status(hc, project) -> (; status, image)
+
+The container's state as Docker has it, `\"running\"`, `\"exited\"`, …, or `\"\"` when there is none,
+and the image it was made from.
+"""
 function container_status(hc::HubContainers, project::AbstractString)
-    r = docker("inspect", "-f", "{{.State.Status}}", hub_container_name(hc, project))
-    return r.ok ? strip(r.out) : ""
+    r = docker("inspect", "-f", "{{.State.Status}} {{.Config.Image}}", hub_container_name(hc, project))
+    r.ok || return (; status = "", image = "")
+    w = split(strip(r.out))
+    return (; status = String(get(w, 1, "")), image = String(get(w, 2, "")))
 end
 
 # The project's box, owned by the container's user, with the secret its hub shares with the knowledge base.
@@ -148,7 +184,7 @@ function prepare_box!(s::SlateConfig, project::AbstractString; content::Union{Co
     readable(d) = try readdir(d); true catch; false end
     if any(d -> (stat(d).uid == me && me != hc.uid) || !readable(d), dirs)
         given = "/box/env /box/depot /box/home /box/notebooks"
-        r = docker("run", "--rm", "--user", "0", "-v", "$box:/box", hc.image, "sh", "-c",
+        r = docker("run", "--rm", "--user", "0", "-v", "$box:/box", hub_image!(hc), "sh", "-c",
                    "chown -R $(hc.uid):$(hc.uid) $given && chmod -R u+rwX,go+rX $given")
         r.ok || error("Could not give the box to the container's user: " * first(r.err, 300))
     end
@@ -179,6 +215,12 @@ function start_hub!(kb::KB, project::AbstractString)
     go || return nothing
     return Threads.@spawn try
         hc = s.containers
+        _hub_step!(p, :image)
+        if hub_image_missing(hc)
+            _hub_state!(p, :preparing)
+            hub_image!(hc)
+            _hub_state!(p, :starting)
+        end
         _hub_step!(p, :folder)
         box = prepare_box!(s, p; content = kb.config)
         if !isfile(joinpath(box, "env", "Manifest.toml"))
@@ -190,8 +232,13 @@ function start_hub!(kb::KB, project::AbstractString)
         end
         _hub_step!(p, :container)
         st = container_status(hc, p)
-        r = st == "running" ? (; ok = true, out = "", err = "") :
-            isempty(st) ? docker("run", hub_docker_args(s, p, :hub)...) : docker("start", hub_container_name(hc, p))
+        # A container made from another image than the one run now is made again.
+        if !isempty(st.status) && st.image != hub_image(hc)
+            docker("rm", "-f", hub_container_name(hc, p))
+            st = (; status = "", image = "")
+        end
+        r = st.status == "running" ? (; ok = true, out = "", err = "") :
+            isempty(st.status) ? docker("run", hub_docker_args(s, p, :hub)...) : docker("start", hub_container_name(hc, p))
         r.ok || error("Starting the hub's container failed: " * last(r.err, 500))
         _hub_step!(p, :loading)
         for _ in 1:300
@@ -297,6 +344,7 @@ function hosted_starting_page(project::AbstractString)
         <body><div class="card"><h1>Starting $(p)'s notebooks</h1>
         <p class="sub" id="sub">The project's hub was asleep. Starting it usually takes about a minute.</p>
         <ol id="steps">
+          <li data-s="image"><span class="m"></span>Building the hubs' container image (once: a few minutes)</li>
           <li data-s="folder"><span class="m"></span>Getting the project's folder ready</li>
           <li data-s="environment"><span class="m"></span>Building its Julia environment (the first time only: a few minutes)</li>
           <li data-s="container"><span class="m"></span>Starting its container</li>
@@ -304,16 +352,17 @@ function hosted_starting_page(project::AbstractString)
         </ol>
         <p class="log" id="log" title="The latest line the container wrote"></p></div>
         <script>
-        const order = ['folder', 'environment', 'container', 'loading'];
-        let elapsed = 0, built = false;
+        const order = ['image', 'folder', 'environment', 'container', 'loading'];
+        const once = ['image', 'environment'], seen = new Set();
+        let elapsed = 0;
         const clock = s => Math.floor(s / 60) + ':' + String(s % 60).padStart(2, '0');
         setInterval(() => { elapsed++; document.getElementById('t').textContent = clock(elapsed); }, 1000);
         function show(r) {
-          if (r.step === 'environment') built = true;
+          seen.add(r.step);
           const at = order.indexOf(r.step);
           document.querySelectorAll('#steps li').forEach(li => {
             const i = order.indexOf(li.dataset.s);
-            li.className = li.dataset.s === 'environment' && !built && at > i ? 'skip' : i < at ? 'done' : i === at ? 'now' : 'todo';
+            li.className = once.includes(li.dataset.s) && !seen.has(li.dataset.s) && at > i ? 'skip' : i < at ? 'done' : i === at ? 'now' : 'todo';
           });
           if (typeof r.elapsed === 'number' && Math.abs(r.elapsed - elapsed) > 2) elapsed = r.elapsed;
           document.getElementById('log').textContent = r.log || '';

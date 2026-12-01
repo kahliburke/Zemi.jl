@@ -596,14 +596,14 @@ opens its notebooks, and stops it once no one has had a page of it open, and not
 for `idle_minutes`. `boxes` holds each project's environment, package depot, home and notebooks, in
 `<boxes>/<project>`; `kaimon` and `slate` are the Kaimon and Kaimon Slate sources the hub runs,
 mounted read-only. `name` names the containers, with `{project}` in it. Each container runs `image`
-as `uid`, with at most `memory`, `cpus` and `pids`, and listens on the port of its project's address
+(by default the knowledge base's own, built from `src/hosted/Dockerfile`: Julia and Chromium) as `uid`, with at most `memory`, `cpus` and `pids`, and listens on the port of its project's address
 in `hubs`, on this machine alone.
 """
 Base.@kwdef struct HubContainers
     boxes::String = ""
     kaimon::String = ""
     slate::String = ""
-    image::String = "julia:1.13"
+    image::String = ""
     name::String = "zemi-slate-{project}"
     memory::String = "6g"
     cpus::Float64 = 6.0

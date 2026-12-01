@@ -3644,15 +3644,20 @@ end
     u = K.hub_docker_args(slate, "RF", :setup)
     @test u[1] == "--rm" && last(u) == "/scripts/setup.jl" && !any(x -> occursin(":8795", x), u)
     # A stand-in for Docker and the hub.
-    calls, status, up = Vector{String}[], Ref(""), Ref(false)
+    calls, status, up, made, built = Vector{String}[], Ref(""), Ref(false), Ref(""), Ref(false)
     people, busy = Ref(String[]), Ref(false)
     ok = (; ok = true, out = "", err = "")
     K.DOCKER[] = function (args)
         push!(calls, args)
-        args[1] == "inspect" && return (; ok = !isempty(status[]), out = status[] * "\n", err = "")
+        args[1] == "inspect" && return (; ok = !isempty(status[]), out = status[] * " " * made[] * "\n", err = "")
+        args[1:2] == ["image", "inspect"] && return (; ok = built[], out = "", err = "")
+        args[1] == "build" && (built[] = true)
+        args[1] == "rm" && (status[] = "")
         if args[1] == "run" && "/scripts/setup.jl" in args
             write(joinpath(box, "env", "Manifest.toml"), "")
-        elseif args[1] == "run" || args[1] == "start"
+        elseif args[1] == "run"
+            status[] = "running"; up[] = true; made[] = args[end - 3]
+        elseif args[1] == "start"
             status[] = "running"; up[] = true
         elseif args[1] == "stop"
             status[] = "exited"; up[] = false
@@ -3683,7 +3688,10 @@ end
         @test isfile(joinpath(box, "env", "Manifest.toml")) && isdir(joinpath(box, "notebooks", "RF", "rooms"))
         @test filemode(joinpath(box, "hub-secret.env")) & 0o077 == 0
         @test read(joinpath(box, "hub-secret.env"), String) == "KAIMONSLATE_HOSTED_SECRET=$(K.slate_hub_secret(slate, "RF"))\n"
-        @test [c[1] for c in calls] == ["run", "inspect", "run"] && "/scripts/setup.jl" in calls[1] && calls[3][2] == "-d"
+        # The first time, the hub's image is built too, tagged by its Dockerfile.
+        @test [c[1] for c in calls] == ["image", "image", "build", "run", "inspect", "run"]
+        @test calls[3][3] == K.hub_image(hc) && startswith(K.hub_image(hc), "zemi-slate-hub:") && "/scripts/setup.jl" in calls[4]
+        @test calls[6][2] == "-d" && K.hub_image(hc) in calls[6]
         ready = K.JSON.parse(String(go(req("/hosted/ready?project=RF")).body))
         @test ready["ready"] && ready["state"] == "up"
         # Up, entering goes on to the hub, and its cookie passes the check.
@@ -3709,7 +3717,11 @@ end
         # Started again, the container it has is started, and its environment is not built again.
         empty!(calls)
         wait(K.start_hub!(kb, "RF"))
-        @test [c[1] for c in calls] == ["inspect", "start"] && K.hub_state("RF").state == :up
+        @test [c[1] for c in calls] == ["image", "inspect", "start"] && K.hub_state("RF").state == :up
+        # A container made from another image is made again from the one run now.
+        made[] = "julia:1.13"; empty!(calls)
+        wait(K.start_hub!(kb, "RF"))
+        @test [c[1] for c in calls] == ["image", "inspect", "rm", "run"] && made[] == K.hub_image(hc)
         @test check("text/html").status == 200
         # The page waiting on a start shows the latest line the container wrote, without its colours.
         K.DOCKER[] = args -> (; ok = true, out = "\e[32mPrecompiling KaimonSlate\e[0m\n┌ Info: Kaimon Slate hub\n└ @ Main hub.jl:9\n", err = "")
@@ -3735,7 +3747,7 @@ end
     K.DOCKER[] = args -> (push!(calls, args); (; ok = true, out = "", err = ""))
     try
         K.prepare_box!(slate, "RF")
-        run = only(calls)
+        run = last(calls)
         @test run[1:3] == ["run", "--rm", "--user"] && "$(K.hub_box(hc, "RF")):/box" in run
         @test occursin("chown -R $(me + 1):$(me + 1) /box/env", last(run)) && occursin("chmod -R u+rwX,go+rX /box/env", last(run))
         # Folders no longer the knowledge base's own and readable count as given: no second run.
