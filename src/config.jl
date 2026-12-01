@@ -588,6 +588,27 @@ end
 const DEFAULT_QDRANT = "http://localhost:6333"
 
 """
+    HubCluster
+
+`[slate.hosted.containers.kubernetes]`: each hosted project's hub is a Deployment, Service and Secret
+in a Kubernetes namespace (see hosted_kube.jl), and its environment is built by a Job. The knowledge
+base calls the cluster's API at `api` with the bearer token `token` (`file:<path>`, the file holding
+it) in `namespace`. `claim` is a ReadWriteMany volume claim holding every project's box, mounted in the
+knowledge base's own pod at `[slate.hosted.containers] boxes`; each hub mounts only its own project's
+folders from it, and runs as the knowledge base's own user, which owns them. Every hub listens on
+`port`, each at its own Service, `http://<name>:<port>`. `pull_secret` names the namespace's secret
+for pulling `image`, where its registry needs one.
+"""
+Base.@kwdef struct HubCluster
+    api::String = ""
+    token::String = ""
+    namespace::String = ""
+    claim::String = ""
+    port::Int = 8795
+    pull_secret::String = ""
+end
+
+"""
     HubContainers
 
 `[slate.hosted.containers]`: the knowledge base runs each hosted project's hub in a Docker container
@@ -598,6 +619,9 @@ for `idle_minutes`. `boxes` holds each project's environment, package depot, hom
 mounted read-only. `name` names the containers, with `{project}` in it. Each container runs `image`
 (by default the knowledge base's own, built from `src/hosted/Dockerfile`: Julia and Chromium) as `uid`, with at most `memory`, `cpus` and `pids`, and listens on the port of its project's address
 in `hubs`, on this machine alone.
+
+With `[slate.hosted.containers.kubernetes]` ([`HubCluster`](@ref)) the hubs are pods in a Kubernetes
+namespace instead, made from `image`, which then carries Kaimon and Kaimon Slate itself.
 """
 Base.@kwdef struct HubContainers
     boxes::String = ""
@@ -610,6 +634,7 @@ Base.@kwdef struct HubContainers
     pids::Int = 1024
     uid::Int = 2101
     idle_minutes::Float64 = 30.0
+    cluster::Union{Nothing,HubCluster} = nothing
 end
 
 """
@@ -645,11 +670,17 @@ end
 function slate_config(t::AbstractDict; path = expand_home)
     h = get(t, "hosted", Dict{String,Any}())
     secret = String(get(h, "secret", ""))
+    projects = unique(String[uppercase(strip(String(p))) for p in get(h, "projects", String[])])
+    hubs = Dict{String,String}(uppercase(strip(String(k))) => rstrip(strip(String(v)), '/') for (k, v) in get(h, "hubs", Dict()))
+    containers = haskey(h, "containers") ? hub_containers_config(h["containers"]; path) : nothing
+    # Hubs in a cluster are each at their own Service, so their addresses follow from their names.
+    if containers !== nothing && containers.cluster !== nothing
+        for p in projects
+            get!(hubs, p, "http://" * replace(containers.name, "{project}" => lowercase(p)) * ":" * string(containers.cluster.port))
+        end
+    end
     return SlateConfig(; shared = Bool(get(t, "shared", false)), host = lowercase(strip(String(get(h, "host", "")))),
-        projects = unique(String[uppercase(strip(String(p))) for p in get(h, "projects", String[])]),
-        hubs = Dict{String,String}(uppercase(strip(String(k))) => rstrip(strip(String(v)), '/') for (k, v) in get(h, "hubs", Dict())),
-        secret = startswith(secret, "file:") ? "file:" * path(secret[6:end]) : secret,
-        containers = haskey(h, "containers") ? hub_containers_config(h["containers"]; path) : nothing,
+        projects, hubs, secret = startswith(secret, "file:") ? "file:" * path(secret[6:end]) : secret, containers,
         apps = Dict{String,Dict{String,String}}(uppercase(strip(String(p))) =>
                    Dict{String,String}(lowercase(strip(String(a))) => rstrip(strip(String(v)), '/') for (a, v) in as)
                for (p, as) in get(h, "apps", Dict())))
@@ -662,11 +693,21 @@ function hub_containers_config(t::AbstractDict; path = expand_home)
         image = String(get(t, "image", d.image)), name = String(get(t, "name", d.name)),
         memory = lowercase(string(get(t, "memory", d.memory))), cpus = Float64(get(t, "cpus", d.cpus)),
         pids = Int(get(t, "pids", d.pids)), uid = Int(get(t, "uid", d.uid)),
-        idle_minutes = Float64(get(t, "idle_minutes", d.idle_minutes)))
+        idle_minutes = Float64(get(t, "idle_minutes", d.idle_minutes)),
+        cluster = haskey(t, "kubernetes") ? hub_cluster_config(t["kubernetes"]; path) : nothing)
 end
 
-"The port of `project`'s hub, from its address on this machine in `hubs`, or `nothing`."
+function hub_cluster_config(t::AbstractDict; path = expand_home)
+    d = HubCluster()
+    s(k) = String(strip(String(get(t, k, ""))))
+    token = s("token")
+    return HubCluster(; api = rstrip(s("api"), '/'), token = startswith(token, "file:") ? "file:" * path(token[6:end]) : token,
+        namespace = s("namespace"), claim = s("claim"), port = Int(get(t, "port", d.port)), pull_secret = s("pull_secret"))
+end
+
+"The port of `project`'s hub, from its address on this machine in `hubs` (every hub's in a cluster), or `nothing`."
 function hub_port(s::SlateConfig, project::AbstractString)
+    s.containers !== nothing && s.containers.cluster !== nothing && return s.containers.cluster.port
     m = match(r"^https?://(127\.0\.0\.1|localhost):(\d+)$", get(s.hubs, project, ""))
     return m === nothing ? nothing : parse(Int, m.captures[2])
 end
@@ -1137,10 +1178,23 @@ function validate(c::Config)
         isempty(sl.secret) && error("[slate.hosted] needs the secret it shares with its hubs: secret = \"file:<path>\"")
         hc = sl.containers
         if hc !== nothing
+            cl = hc.cluster
             for (k, v) in ("boxes" => hc.boxes, "kaimon" => hc.kaimon, "slate" => hc.slate)
+                cl !== nothing && k != "boxes" && continue          # a cluster's hubs carry their sources in the image
                 isabspath(v) || error("[slate.hosted.containers] $k is a folder on this machine; got $(repr(v))")
             end
             occursin("{project}", hc.name) || error("[slate.hosted.containers] name must have {project} in it; got $(repr(hc.name))")
+            if cl !== nothing
+                sec = "[slate.hosted.containers.kubernetes]"
+                isempty(hc.image) && error("[slate.hosted.containers] image is needed for hubs in a cluster: one with Kaimon and Kaimon Slate in it")
+                (occursin(r"^[a-z0-9]([a-z0-9-]*[a-z0-9])?$", replace(hc.name, "{project}" => "x")) && length(hc.name) <= 40) ||
+                    error("[slate.hosted.containers] name must make a Kubernetes name, of lower case letters, digits and dashes; got $(repr(hc.name))")
+                occursin(r"^https://", cl.api) || error("$sec api is the cluster's API address, like https://rancher.example.org/k8s/clusters/c-1")
+                for (k, v) in ("token" => cl.token, "namespace" => cl.namespace, "claim" => cl.claim)
+                    isempty(v) && error("$sec needs $k")
+                end
+                0 < cl.port < 65536 || error("$sec port must be a port number; got $(cl.port)")
+            end
             occursin(r"^\d+[kmg]?$", hc.memory) || error("[slate.hosted.containers] memory is like \"6g\"; got $(repr(hc.memory))")
             (hc.cpus > 0 && hc.pids > 0 && hc.uid > 0 && hc.idle_minutes >= 0) ||
                 error("[slate.hosted.containers] cpus, pids and uid must be more than 0, and idle_minutes not negative")

@@ -3961,6 +3961,111 @@ end
     @test sort(K.box_notebook_files(dir)) == ["reef_model/notebooks/model.jl", "survey.jl"]
 end
 
+@zset "hosted hubs run as pods in a cluster, started on demand and stopped when idle" begin
+    boxes = mktempdir()
+    tokenfile = joinpath(mktempdir(), "token")
+    write(tokenfile, "tok\n")
+    # From the config: the hubs' addresses follow from their Services, and their sources are in the image.
+    slate = K.slate_config(Dict("hosted" => Dict("host" => "{project}.slate.kb.example.org", "projects" => ["RF"], "secret" => "s3cret",
+        "containers" => Dict("boxes" => boxes, "image" => "registry.example.org/g/hub:1", "memory" => "4g", "cpus" => 2,
+            "kubernetes" => Dict("api" => "https://rancher.example.org/k8s/clusters/c-1/", "token" => "file:$tokenfile",
+                                 "namespace" => "kb", "claim" => "hub-boxes", "pull_secret" => "registry")))))
+    hc = slate.containers
+    @test hc.cluster.api == "https://rancher.example.org/k8s/clusters/c-1" && K.hub_runtime(hc) === hc.cluster
+    @test slate.hubs["RF"] == "http://zemi-slate-rf:8795" && K.hub_port(slate, "RF") == 8795
+    @test K.validate(Config(; slate)) isa Config
+    bad(c) = try K.validate(Config(; slate = K.SlateConfig(; slate.host, slate.projects, slate.hubs, slate.secret, containers = c))); false catch e; e isa ErrorException end
+    @test bad(K.HubContainers(; boxes, cluster = hc.cluster))                                       # no image
+    @test bad(K.HubContainers(; boxes, hc.image, cluster = K.HubCluster(; hc.cluster.api, hc.cluster.token, namespace = "kb")))   # no claim
+    @test bad(K.HubContainers(; boxes, hc.image, name = "Slate_{project}", cluster = hc.cluster))
+    @test K.kube_memory("4g") == "4Gi" && K.kube_memory("512m") == "512Mi"
+    # The hub's pod: its own project's folders only, read-only root, no capabilities nor API token, as the
+    # knowledge base's own user, its secret from the Secret.
+    o = K.hub_objects(slate, "RF")
+    pod = o.deployment["spec"]["template"]["spec"]
+    c = only(pod["containers"])
+    @test c["image"] == "registry.example.org/g/hub:1" && c["command"][end] == "/scripts/hub.jl"
+    @test [m["subPath"] for m in c["volumeMounts"] if m["name"] == "boxes"] == ["rf/env", "rf/depot", "rf/home", "rf/notebooks"]
+    @test pod["volumes"][1]["persistentVolumeClaim"]["claimName"] == "hub-boxes" && pod["imagePullSecrets"] == [Dict("name" => "registry")]
+    @test pod["automountServiceAccountToken"] == false && pod["securityContext"]["runAsUser"] == Int(K._my_uid())
+    @test c["securityContext"]["readOnlyRootFilesystem"] && c["securityContext"]["capabilities"]["drop"] == ["ALL"]
+    @test c["resources"]["limits"] == Dict("cpu" => "2.0", "memory" => "4Gi")
+    env = Dict(e["name"] => e["value"] for e in c["env"])
+    @test env["HUB_PROJECT"] == "RF" && env["HUB_PORT"] == "8795" && env["KAIMONSLATE_HOSTED_CHECK"] == "https://rf.slate.kb.example.org/.zemi/check"
+    @test !any(e -> occursin(K.slate_hub_secret(slate, "RF"), e["value"]), c["env"])
+    @test c["envFrom"] == [Dict("secretRef" => Dict("name" => "zemi-slate-rf-secret"))]
+    @test o.secret["stringData"]["KAIMONSLATE_HOSTED_SECRET"] == K.slate_hub_secret(slate, "RF")
+    @test o.job["spec"]["template"]["spec"]["restartPolicy"] == "Never" && !haskey(only(o.job["spec"]["template"]["spec"]["containers"]), "ports")
+    # A stand-in for the cluster's API, keeping what it is given by path, and the hub.
+    objects, calls, up = Dict{String,Any}(), Tuple{String,String}[], Ref(false)
+    box = joinpath(boxes, "rf")
+    K.KUBE[] = function (t, method, path, body; content_type = "application/json", query = "")
+        @assert t.token == "tok" && t.api == hc.cluster.api
+        push!(calls, (method, path))
+        if method == "PATCH" && content_type == "application/apply-patch+yaml"
+            object = deepcopy(body)
+            if object["kind"] == "Job"                      # it builds the environment, in the box both see
+                write(joinpath(box, "env", "Manifest.toml"), "")
+                object["status"] = Dict("succeeded" => 1)
+            end
+            object["kind"] == "Deployment" && (up[] = true)
+            objects[path] = object
+            return (; status = 200, body = object)
+        elseif method == "PATCH"
+            objects[replace(path, "/scale" => "")]["spec"]["replicas"] = body["spec"]["replicas"]
+            up[] = false
+            return (; status = 200, body = Dict())
+        elseif method == "DELETE"
+            return haskey(objects, path) ? (delete!(objects, path); (; status = 200, body = Dict())) : (; status = 404, body = Dict("message" => "gone"))
+        elseif endswith(path, "/pods")
+            return (; status = 200, body = Dict("items" => [Dict("metadata" => Dict("name" => "zemi-slate-rf-1", "creationTimestamp" => "2026-01-01T00:00:00Z"))]))
+        elseif endswith(path, "/log")
+            return (; status = 200, body = "Precompiling KaimonSlate\n┌ Info: hosted hub up\n")
+        end
+        return haskey(objects, path) ? (; status = 200, body = objects[path]) : (; status = 404, body = Dict("message" => "not found"))
+    end
+    K.KUBE_POLL_SECONDS[] = 0.01
+    K.HUB_ANSWERS[] = address -> up[] ? Dict{String,Any}("notebooks" => Any[], "busy" => false) : nothing
+    sh = shared_config(sign_up = :open, default_role = "Reader")
+    kb = open_kb(temp_config(; shared = sh, layers = Layer[], slate))
+    deployment = "/apis/apps/v1/namespaces/kb/deployments/zemi-slate-rf"
+    try
+        # The first start builds the environment with a Job, then makes the hub's Secret, Service and Deployment.
+        wait(K.start_hub!(kb, "RF"))
+        @test K.hub_state("RF").state == :up
+        @test [c for c in calls if c[1] == "PATCH"] == [("PATCH", "/apis/batch/v1/namespaces/kb/jobs/zemi-slate-rf-setup"),
+            ("PATCH", "/api/v1/namespaces/kb/secrets/zemi-slate-rf-secret"), ("PATCH", "/api/v1/namespaces/kb/services/zemi-slate-rf"),
+            ("PATCH", deployment)]
+        @test isdir(joinpath(box, "notebooks", "RF", "rooms")) && objects[deployment]["spec"]["replicas"] == 1
+        @test K.hub_log_line(hc, "RF", :loading) == "┌ Info: hosted hub up"
+        # Idle, it is scaled to no pods; started again, the environment is not built again.
+        @test K.stop_idle_hubs!(kb; now = time() + 31 * 60) == ["RF"] && objects[deployment]["spec"]["replicas"] == 0
+        @test last(calls) == ("PATCH", deployment * "/scale")
+        empty!(calls)
+        wait(K.start_hub!(kb, "RF"))
+        @test K.hub_state("RF").state == :up && objects[deployment]["spec"]["replicas"] == 1
+        @test !any(c -> occursin("/jobs/", c[2]), calls)
+        # A build that fails says why, from its pod's log.
+        rm(joinpath(box, "env", "Manifest.toml")); up[] = false
+        lock(() -> empty!(K.HUB_STATES), K.HUB_LOCK)
+        good = K.KUBE[]
+        K.KUBE[] = function (t, method, path, body; kw...)
+            r = good(t, method, path, body; kw...)
+            occursin("/jobs/", path) && r.status == 200 && r.body isa AbstractDict && haskey(r.body, "status") &&
+                (r.body["status"] = Dict("failed" => 1))
+            return r
+        end
+        wait(K.start_hub!(kb, "RF"))
+        @test K.hub_state("RF").state == :failed && occursin("hosted hub up", K.hub_state("RF").error)
+    finally
+        K.KUBE[] = K._kube_http
+        K.KUBE_POLL_SECONDS[] = 2.0
+        K.HUB_ANSWERS[] = K._hub_answers_http
+        lock(() -> (empty!(K.HUB_STATES); empty!(K.HUB_ACTIVE); empty!(K.HUB_UP)), K.HUB_LOCK)
+        close(kb)
+    end
+end
+
 @zset "a hosted project's box is given to the container's user and left readable" begin
     # The container's user is another uid than the knowledge base's: a box the knowledge base made is
     # given to it and opened to reading in one step, made under whatever umask; given, it is left alone.

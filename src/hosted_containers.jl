@@ -24,6 +24,15 @@ end
 const DOCKER = Ref{Function}(_docker_cli)
 docker(args...) = DOCKER[](String[string(a) for a in args])
 
+"The hubs run by Docker on this machine."
+struct DockerHubs end
+
+"How `hc`'s hubs are run: by Docker on this machine, or as pods in a cluster ([`HubCluster`](@ref), see hosted_kube.jl)."
+hub_runtime(hc::HubContainers) = hc.cluster === nothing ? DockerHubs() : hc.cluster
+
+"The user a hub runs as. In a cluster, the knowledge base's own: a pod may not take files over, and the boxes are its."
+hub_uid(hc::HubContainers) = hc.cluster === nothing ? hc.uid : Int(_my_uid())
+
 "What the hub at `address` says of its notebooks, or `nothing` when it does not answer."
 function _hub_answers_http(address::AbstractString)
     r = try
@@ -116,10 +125,8 @@ setup container's while the environment is built, else the hub's. `""` without o
 """
 function hub_log_line(hc::HubContainers, project::AbstractString, step::Symbol)
     step in (:environment, :container, :loading) || return ""
-    name = hub_container_name(hc, project) * (step === :environment ? "-setup" : "")
-    r = docker("logs", "--tail", "30", name)
-    r.ok || return ""
-    lines = split(replace(r.out * "\n" * r.err, r"\e\[[0-9;?]*[A-Za-z]" => ""), r"[\r\n]+")
+    out = hub_logs(hub_runtime(hc), hc, project; setup = step === :environment)
+    lines = split(replace(out, r"\e\[[0-9;?]*[A-Za-z]" => ""), r"[\r\n]+")
     for l in Iterators.reverse(lines)
         t = strip(l)
         (isempty(t) || startswith(t, "└") || startswith(t, "│")) && continue
@@ -168,6 +175,37 @@ function container_status(hc::HubContainers, project::AbstractString)
     return (; status = String(get(w, 1, "")), image = String(get(w, 2, "")))
 end
 
+"Build `project`'s environment in its box, once, waiting for it; an error when that fails."
+function run_hub_setup!(::DockerHubs, s::SlateConfig, project::AbstractString)
+    r = docker("run", hub_docker_args(s, project, :setup)...)
+    r.ok || error("Building the hub's environment failed: " * last(r.err, 500))
+    return nothing
+end
+
+"Have `project`'s hub running, from the image run now; an error when it cannot be started."
+function run_hub!(::DockerHubs, s::SlateConfig, project::AbstractString)
+    hc = s.containers
+    st = container_status(hc, project)
+    # A container made from another image than the one run now is made again.
+    if !isempty(st.status) && st.image != hub_image(hc)
+        docker("rm", "-f", hub_container_name(hc, project))
+        st = (; status = "", image = "")
+    end
+    r = st.status == "running" ? (; ok = true, out = "", err = "") :
+        isempty(st.status) ? docker("run", hub_docker_args(s, project, :hub)...) : docker("start", hub_container_name(hc, project))
+    r.ok || error("Starting the hub's container failed: " * last(r.err, 500))
+    return nothing
+end
+
+"Stop `project`'s hub: `(; ok, err)`."
+stop_hub!(::DockerHubs, hc::HubContainers, project::AbstractString) = docker("stop", hub_container_name(hc, project))
+
+"The latest lines `project`'s hub wrote, or its environment's build with `setup`; `\"\"` without any."
+function hub_logs(::DockerHubs, hc::HubContainers, project::AbstractString; setup::Bool = false)
+    r = docker("logs", "--tail", "30", hub_container_name(hc, project) * (setup ? "-setup" : ""))
+    return r.ok ? r.out * "\n" * r.err : ""
+end
+
 # The project's box, owned by the container's user, with the secret its hub shares with the knowledge base.
 # A new notebooks folder starts from the notebooks the knowledge base keeps (`content`, see notebook_store.jl).
 function prepare_box!(s::SlateConfig, project::AbstractString; content::Union{Config,Nothing} = nothing)
@@ -182,10 +220,11 @@ function prepare_box!(s::SlateConfig, project::AbstractString; content::Union{Co
     # user is another uid here than `uid`, so a folder is given once it is no longer the knowledge base's.
     me = _my_uid()
     readable(d) = try readdir(d); true catch; false end
-    if any(d -> (stat(d).uid == me && me != hc.uid) || !readable(d), dirs)
+    uid = hub_uid(hc)
+    if any(d -> (stat(d).uid == me && me != uid) || !readable(d), dirs)
         given = "/box/env /box/depot /box/home /box/notebooks"
         r = docker("run", "--rm", "--user", "0", "-v", "$box:/box", hub_image!(hc), "sh", "-c",
-                   "chown -R $(hc.uid):$(hc.uid) $given && chmod -R u+rwX,go+rX $given")
+                   "chown -R $uid:$uid $given && chmod -R u+rwX,go+rX $given")
         r.ok || error("Could not give the box to the container's user: " * first(r.err, 300))
     end
     f = joinpath(box, "hub-secret.env")
@@ -226,20 +265,11 @@ function start_hub!(kb::KB, project::AbstractString)
         if !isfile(joinpath(box, "env", "Manifest.toml"))
             _hub_state!(p, :preparing)
             _hub_step!(p, :environment)
-            r = docker("run", hub_docker_args(s, p, :setup)...)
-            r.ok || error("Building the hub's environment failed: " * last(r.err, 500))
+            run_hub_setup!(hub_runtime(hc), s, p)
             _hub_state!(p, :starting)
         end
         _hub_step!(p, :container)
-        st = container_status(hc, p)
-        # A container made from another image than the one run now is made again.
-        if !isempty(st.status) && st.image != hub_image(hc)
-            docker("rm", "-f", hub_container_name(hc, p))
-            st = (; status = "", image = "")
-        end
-        r = st.status == "running" ? (; ok = true, out = "", err = "") :
-            isempty(st.status) ? docker("run", hub_docker_args(s, p, :hub)...) : docker("start", hub_container_name(hc, p))
-        r.ok || error("Starting the hub's container failed: " * last(r.err, 500))
+        run_hub!(hub_runtime(hc), s, p)
         _hub_step!(p, :loading)
         for _ in 1:300
             hub_answer(s, p) === nothing || (_hub_state!(p, :up); hub_active!(p); lock(() -> delete!(HUB_UP, p), HUB_LOCK); return)
@@ -270,7 +300,7 @@ function stop_idle_hubs!(kb::KB; now::Real = time())
         open && (hub_active!(p); continue)
         last = lock(() -> get!(HUB_ACTIVE, p, now), HUB_LOCK)
         now - last < 60hc.idle_minutes && continue
-        r = docker("stop", hub_container_name(hc, p))
+        r = stop_hub!(hub_runtime(hc), hc, p)
         if r.ok
             try
                 take_revisions!(kb, p; now, final = true)
