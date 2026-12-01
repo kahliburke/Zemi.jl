@@ -5,15 +5,31 @@
 # No notebook is opened at the start: each opens, and runs, when someone opens it.
 #
 # Agents reach the project's notebooks through the knowledge base's MCP service, which calls the hub's
-# `/api/hosted/tool`: the tools are Slate's own, built here with KaimonGate's GateTool and run with its
-# argument handling, against this hub.
+# `/api/hosted/tool`: the tools are Slate's own, run with KaimonGate's argument handling, against this
+# hub. They are built with a stand-in for KaimonGate's tool type: built with the real one, Slate takes
+# Kaimon to be hosting it and starts a hub of its own.
 ENV["KAIMONSLATE_HOSTED"] = "zemi"
 using Kaimon, KaimonSlate, KaimonGate
 const S = KaimonSlate.NotebookServer
+
+module HostedTools
+struct GateTool
+    name::String
+    handler::Function
+end
+GateTool(name, handler; timeout_ms = nothing) = GateTool(String(name), handler)
+# What Slate's tools ask of the gate serving them: no MCP session here, nor progress to pass on.
+current_caller() = nothing
+current_agent_id() = nothing
+progress(msg) = nothing
+is_cancelled() = false
+stash(key, val) = nothing
+end
+
 port = parse(Int, get(ENV, "HUB_PORT", "8795"))
 h = S.start_hub(; host = "0.0.0.0", port)
 KaimonSlate._LIVE_PORT[] = port                      # the tools talk to this hub
-const TOOLS = Dict(t.name => t for t in KaimonSlate.create_tools(KaimonGate.GateTool))
+const TOOLS = Dict(t.name => t for t in KaimonSlate.create_tools(HostedTools.GateTool))
 # (A Slate from before agents' tools has no route for them: the hub runs without.)
 isdefined(S, :HOSTED_TOOLS) &&
     (S.HOSTED_TOOLS[] = (tool, args) -> KaimonGate._dispatch_tool_call(TOOLS[tool].handler, args; tool_name = tool))
