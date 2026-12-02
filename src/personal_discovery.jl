@@ -102,34 +102,8 @@ function reading_item(key, title, authors, date, summary, url; doi = nothing, ar
     return (; key, title = first(title, RECORD_LIMITS.title), date, people, sections, url)
 end
 
-function openalex_selection(values)
-    return unique(map(values) do v
-        occursin(r"^[AS][0-9]+$", v) && return v
-        orcid = orcid_uri(v)
-        orcid === nothing && error("Enter an OpenAlex author ID (A…), source ID (S…), or valid ORCID")
-        return orcid
-    end)
-end
-
-function followed_openalex(c, selection, cancelled; page = openalex_page)
-    items = []
-    since = Date(now(UTC)) - Day(14)
-    for id in selection
-        cancelled() && break
-        field = startswith(id, "S") ? "primary_location.source.id" : startswith(id, "A") ? "author.id" : "author.orcid"
-        params = ["filter" => "$field:$id,from_publication_date:$since", "sort" => "publication_date:desc",
-                  "per_page" => "50", "select" => WATCH_WORK_FIELDS]
-        for w in page(params; c.contact)["results"]
-            url = something(get(w, "id", nothing), "")
-            occursin(r"^https://openalex.org/W[0-9]+$", url) && is_paper(w) && !isempty(something(w["title"], "")) || continue
-            r = work_record(w)
-            ref = openalex_reference(w)
-            push!(items, reading_item(url, r.title, r.authors, tryparse(Date, something(w["publication_date"], "")),
-                                      something(r.abstract, ""), url; ref.doi, ref.arxiv))
-        end
-    end
-    return unique(i -> i.key, items)
-end
-
 personal_reading_source!("openalex-follows"; label = "From a followed author or venue",
     about = "research from a person's OpenAlex follows", normalize = openalex_selection, fetch = followed_openalex)
+
+personal_reading_source!("s2-recommendations"; label = "Recommended by Semantic Scholar",
+    about = "research suggested from a person's own examples", normalize = recommendation_selection, fetch = personal_recommendations)
