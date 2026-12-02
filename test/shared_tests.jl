@@ -1761,6 +1761,22 @@ end
     @test !K.pid_alive(pid) && !isfile(file)
 end
 
+@zset "the site's environment starts from the manifest the docs come with" begin
+    docs, env = mktempdir(), mktempdir()
+    versioned = "Manifest-v$(VERSION.major).$(VERSION.minor).toml"
+    # Without one, the environment is left as it is, to be resolved.
+    write(joinpath(env, "Manifest.toml"), "old")
+    @test !K.seed_docs_manifest!(env; docs) && read(joinpath(env, "Manifest.toml"), String) == "old"
+    # With one, it is the environment's only manifest, whichever name it has.
+    write(joinpath(docs, "Manifest.toml"), "shipped")
+    write(joinpath(env, versioned), "stale")
+    @test K.seed_docs_manifest!(env; docs)
+    @test read(joinpath(env, "Manifest.toml"), String) == "shipped" && !isfile(joinpath(env, versioned))
+    write(joinpath(docs, versioned), "shipped for this Julia")
+    @test K.seed_docs_manifest!(env; docs)
+    @test read(joinpath(env, versioned), String) == "shipped for this Julia" && !isfile(joinpath(env, "Manifest.toml"))
+end
+
 @zset "old site builds are removed" begin
     # The builds that built (each with its record) are kept, the newest two and the one served; one that
     # failed goes, its leftover sources too, and one newer than them all, running still, stays.

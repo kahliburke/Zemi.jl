@@ -182,9 +182,27 @@ function install_docs_env(c::Config)
     text = sprint(io -> TOML.print(io, project))
     file = joinpath(env, "Project.toml")
     (isfile(file) && read(file, String) == text) || write(file, text)
+    seed_docs_manifest!(env)
     run(setenv(`$(Base.julia_cmd()) --project=$env -e "using Pkg; try Pkg.resolve() catch; Pkg.update() end; Pkg.instantiate()"`, build_env()))
     push!(DOCS_READY, env)
     return env
+end
+
+"""
+    seed_docs_manifest!(env; docs = the package's docs folder) -> Bool
+
+Start the site's environment `env` from the manifest the package's docs come with, where they have one
+(an image, or an installed copy, has it with its packages already compiled): resolving keeps its
+versions, so the site is built with what is compiled rather than with the registry's newest. Returns
+whether there was one.
+"""
+function seed_docs_manifest!(env::AbstractString; docs::AbstractString = joinpath(pkgdir(@__MODULE__), "docs"))
+    names = ("Manifest-v$(VERSION.major).$(VERSION.minor).toml", "Manifest.toml")
+    i = findfirst(n -> isfile(joinpath(docs, n)), names)
+    i === nothing && return false
+    foreach(n -> rm(joinpath(env, n); force = true), names)        # one manifest, so the right one is read
+    cp(joinpath(docs, names[i]), joinpath(env, names[i]))
+    return true
 end
 
 """
