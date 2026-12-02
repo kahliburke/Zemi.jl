@@ -1071,6 +1071,8 @@ end
         @test only(K.held_documents(kb, ada)) == mine && occursin("10.1234/field", K.JSON.json(K.record_document(kb, mine)))
         @test_throws "No document" K.contribute_document!(kb, b, mine)
         copyid = K.contribute_document!(kb, a, mine)
+        reading = K.READING.job[]
+        reading === nothing || wait(reading)
         @test copyid != mine && K.document_visible(kb, b, copyid) && !K.document_visible(kb, b, mine)
         K.unfollow_feed!(kb, ada, id)
         @test isempty(K.personal_feeds(kb, ada)) && mine in K.held_documents(kb, ada)
