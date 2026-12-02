@@ -207,6 +207,33 @@ end
     @test isempty(headings(jitter))
 end
 
+@zset "layout: headings numbered in sequence, and soft hyphens" begin
+    sizes = [(500.0, 700.0) for _ in 1:3]
+    serif(y, t) = span(60, y, t; size = 9.0, font = "NimbusRomNo9L-Regu")
+    prose(page, y) = block(page, (line(serif(y + 12i, "Transects cross the reef flat from the crest to the lagoon at every site.")) for i in 0:5)...)
+    head(page, y, t) = block(page, line(span(60, y, t; size = 9.0, font = "NimbusRomNo9L-Medi", bold = true)))
+    outline(parts) = [s.title for s in parse_blocks([b for (page, y, t) in parts for b in (head(page, y, t), prose(page, y + 20))], sizes).sections]
+
+    # A checklist after the references, numbered from 1 again, is not the paper's sections.
+    @test outline([(1, 100, "1 Introduction"), (1, 200, "2 Methods"), (1, 300, "2.1 Sites"), (2, 100, "3 Results"),
+                   (2, 200, "References"), (3, 100, "1. Claims"), (3, 200, "2. Limitations"), (3, 300, "3. Theory")]) ==
+          ["1 Introduction", "2 Methods", "2.1 Sites", "3 Results", "References"]
+    # Research questions numbered like sections: the sections are the run through the nearer headings.
+    @test outline([(1, 100, "1 Introduction"), (1, 200, "1. Where do larvae settle?"), (1, 300, "2. When do they settle?"),
+                   (2, 100, "2 Methods"), (2, 200, "3 Results"), (2, 300, "3.1 Settlement")]) ==
+          ["1 Introduction", "2 Methods", "3 Results", "3.1 Settlement"]
+    # A heading the parser missed (3.2) leaves the run unbroken, and a deeper one may open at 1.1.
+    @test outline([(1, 100, "3 Results"), (1, 200, "3.1 Crest"), (1, 300, "3.3 Lagoon"), (2, 100, "4 Discussion"),
+                   (2, 200, "4.1.1 Larvae")]) == ["3 Results", "3.1 Crest", "3.3 Lagoon", "4 Discussion", "4.1.1 Larvae"]
+    # Letters start again under each section in some styles, and are left alone.
+    @test outline([(1, 100, "I. INTRODUCTION"), (1, 200, "A. Sites"), (1, 300, "II. METHODS"), (2, 100, "A. Tiles")]) ==
+          ["I. INTRODUCTION", "A. Sites", "II. METHODS", "A. Tiles"]
+
+    # A soft hyphen at a line's end joins the word it breaks; anywhere else it is dropped.
+    soft = parse_blocks([block(1, line(serif(100, "Larvae were counted at settle­")), line(serif(112, "ment on each re­ef tile.")))], sizes)
+    @test only(x.text for x in soft.pieces if x.kind in (:paragraph, :front)) == "Larvae were counted at settlement on each reef tile."
+end
+
 @zset "layout: running heads, figure text and captions" begin
     size = (500.0, 700.0)
     body(page, y, text) = block(page, line(span(60, y, text)))

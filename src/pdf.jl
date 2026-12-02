@@ -7,7 +7,7 @@
 Bump when parsing or chunking changes in a way that should re-parse (and so re-chunk and re-embed)
 papers.
 """
-const PARSER_VERSION = 7
+const PARSER_VERSION = 8
 
 struct Span
     x0::Float64
@@ -175,14 +175,17 @@ compose_accents(s::AbstractString) =
     replace(s, r"([¨´ˆ˜ˇ˘˚¸])\s?(\p{L})" => m -> Base.Unicode.normalize(m[end:end] * SPACING_ACCENTS[m[1]], :NFC))
 
 """
-Join the lines of a paragraph, rejoining words hyphenated across a line break.
+Join the lines of a paragraph, rejoining words hyphenated across a line break. A soft hyphen (U+00AD)
+marks where a word may break: at a line break it joins the word without dropping a hyphen of its
+own (`meta-­` / `analysis`), and it is dropped wherever it is.
 """
 function join_lines(texts::AbstractVector{<:AbstractString})
     io = IOBuffer()
     for (i, t) in enumerate(texts)
         if i > 1
             prev = texts[i-1]
-            if occursin(r"\p{L}-$", prev) && occursin(r"^\p{Ll}", t)
+            if endswith(prev, SOFT_HYPHEN) || startswith(t, SOFT_HYPHEN)
+            elseif occursin(r"\p{L}-$", prev) && occursin(r"^\p{Ll}", t)
                 seek(io, position(io) - 1)  # drop the hyphen
             else
                 write(io, ' ')
@@ -190,8 +193,10 @@ function join_lines(texts::AbstractVector{<:AbstractString})
         end
         write(io, t)
     end
-    return String(take!(io))
+    return replace(String(take!(io)), SOFT_HYPHEN => "")
 end
+
+const SOFT_HYPHEN = '\u00ad'
 
 # ── Font and text features ──────────────────────────────────────────────────
 
@@ -388,7 +393,7 @@ function parse_blocks(blocks::Vector{RawBlock}, sizes::Vector{<:Tuple})
         end
     end
     filter!(p -> count(isletter, p.text) >= 3 || p.kind == :equation, pieces)
-    return assign_sections(drop_figure_text(merge_equations(merge_titles(pieces), body); odd = odd_pages(sizes)), npages)
+    return assign_sections(in_sequence(drop_figure_text(merge_equations(merge_titles(pieces), body); odd = odd_pages(sizes))), npages)
 end
 
 block_text(b::RawBlock) = join_lines(line_text.(b.lines))
@@ -429,8 +434,9 @@ function heading(b::RawBlock, text::AbstractString, body, face)
     if 0 < lead <= 3 && lead < length(b.lines)
         head = join_lines(line_text.(b.lines[1:lead]))
         # Text running on from the heading, a word broken across lines or a sentence going on, means it was cut short.
-        cut = endswith(head, r"\p{L}-") || count('(', head) > count(')', head) ||
-              occursin(r"^\s*\p{Ll}", line_text(b.lines[lead+1]))
+        next = line_text(b.lines[lead+1])
+        cut = endswith(head, r"\p{L}-") || count('(', head) > count(')', head) || occursin(r"^\s*\p{Ll}", next) ||
+              endswith(line_text(b.lines[lead]), SOFT_HYPHEN) || startswith(next, SOFT_HYPHEN)
         h = cut ? nothing : heading_text(head)
         h === nothing || return (; h..., lines = b.lines[1:lead], rest = RawBlock(b.page, b.lines[lead+1:end]))
     end
@@ -450,6 +456,58 @@ function heading_text(text::AbstractString)
         return (; number = "", title = rstrip(text, '.'), level = 1)
     end
     return nothing
+end
+
+"""
+Whether heading number `b` can come next after `a`: the next at one of `a`'s levels or `a`'s first
+subsection, either opening further subsections at 1. One heading may have been missed between them.
+"""
+function follows(a::Vector{Int}, b::Vector{Int})
+    for k in 1:length(a)+1
+        length(b) >= k && b[1:k-1] == a[1:k-1] || continue
+        b[k] - get(a, k, 0) in 1:2 && all(==(1), b[k+1:end]) && return true
+    end
+    return false
+end
+
+"""
+Keep the headings numbered in arabic that read as one numbering, run forward through the paper: the
+run of them each following the one before (see [`follows`](@ref)), set off the same way as the one
+before at the same depth (`7 Limitations` is not followed by `8. Compute resources`), that holds the
+most headings before the references, then the most after. A tie goes to the run through the nearer
+heading. A numbered list item set like a heading, a research question or a checklist's entry,
+breaks the run and is read as a paragraph. Headings numbered by letter or roman numeral are left
+alone: letters start again under each section in some styles. An abstract after the first starts
+another paper, as in a PDF of several, whose numbering is its own.
+"""
+function in_sequence(pieces::Vector{Piece})
+    starts = [i for (i, p) in enumerate(pieces) if p.kind == :heading && occursin(r"^abstract\.?$"i, p.text)]
+    bounds = [1; starts[2:end]; length(pieces) + 1]
+    out = Set{Int}()
+    foreach(k -> union!(out, out_of_sequence(pieces, bounds[k]:bounds[k+1]-1)), 1:length(bounds)-1)
+    return [i in out ? Piece(:paragraph, p.page, p.bbox, p.text, 0, 0, "") : p for (i, p) in enumerate(pieces)]
+end
+
+"The headings of `pieces[span]` numbered in arabic that are not in its numbering's run (see [`in_sequence`](@ref))."
+function out_of_sequence(pieces::Vector{Piece}, span::UnitRange{Int})
+    idx = [i for i in span if pieces[i].kind == :heading && occursin(r"^\d+(?:\.\d+)*$", pieces[i].number)]
+    n = length(idx)
+    n < 2 && return Int[]
+    nums = [parse.(Int, split(pieces[i].number, '.')) for i in idx]
+    marks = [something(match(r"^\s*([.:|]?)", pieces[i].text[ncodeunits(pieces[i].number)+1:end]))[1] for i in idx]
+    refs = something(findfirst(i -> pieces[i].kind == :heading && occursin(REFERENCES, pieces[i].text), span), length(span) + 1)
+    weight = [i < span[1] + refs - 1 ? n + 1 : 1 for i in idx]
+    best, prev = copy(weight), zeros(Int, n)
+    for j in 2:n, i in 1:j-1
+        follows(nums[i], nums[j]) && (length(nums[i]) != length(nums[j]) || marks[i] == marks[j]) &&
+            best[i] + weight[j] >= best[j] && ((best[j], prev[j]) = (best[i] + weight[j], i))
+    end
+    keep, j = Set{Int}(), findlast(==(maximum(best)), best)
+    while j != 0
+        push!(keep, idx[j])
+        j = prev[j]
+    end
+    return setdiff(idx, keep)
 end
 
 "A page number at either end of a running head, arabic or roman, with what sets it off: \"12 Title\", \"Title | xiv\"."
