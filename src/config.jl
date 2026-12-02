@@ -621,7 +621,9 @@ mounted read-only. `name` names the containers, with `{project}` in it. Each con
 in `hubs`, on this machine alone.
 
 With `[slate.hosted.containers.kubernetes]` ([`HubCluster`](@ref)) the hubs are pods in a Kubernetes
-namespace instead, made from `image`, which then carries Kaimon and Kaimon Slate itself. Each pod is
+namespace instead, made from `image`, which then carries Kaimon and Kaimon Slate itself, and may carry
+the hub's environment ready in `/opt/hub/env`, its packages compiled in `/opt/hub/depot` (see
+`src/hosted/setup.jl`), so a project's first start installs and compiles nothing. Each pod is
 given `memory_request` and `cpus_request`, what the cluster sets aside for it, and grows as it needs to
 up to `memory` and `cpus`.
 

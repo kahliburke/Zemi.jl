@@ -81,7 +81,9 @@ function hub_pod_spec(s::SlateConfig, project::AbstractString, task::Symbol)
     hc, c, p = s.containers, s.containers.cluster, uppercase(String(project))
     uid, size = hub_uid(hc), hub_size(hc, p)
     box(at, folder) = Dict("name" => "boxes", "mountPath" => at, "subPath" => lowercase(p) * "/" * folder)
-    env = [Dict("name" => k, "value" => v) for (k, v) in ("JULIA_DEPOT_PATH" => "/depot", "JULIA_PROJECT" => "/env",
+    # The project's depot first, for what its notebooks add, then the one an image may carry its hub's
+    # environment compiled in (see setup.jl).
+    env = [Dict("name" => k, "value" => v) for (k, v) in ("JULIA_DEPOT_PATH" => "/depot:/opt/hub/depot:", "JULIA_PROJECT" => "/env",
            "HOME" => "/home/slate", "KAIMONSLATE_HOME" => "/home/slate/.kaimonslate", "KAIMON_CACHE_DIR" => "/home/slate/.cache/kaimon")]
     container = Dict{String,Any}(
         "name" => "hub", "image" => hc.image, "imagePullPolicy" => "IfNotPresent",
