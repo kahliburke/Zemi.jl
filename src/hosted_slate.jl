@@ -318,7 +318,8 @@ function hosted_response(kb::KB, req::HTTP.Request, parts, params)
         nb isa AbstractDict && try
             room_notebook!(kb, hosted_server(project), project, doc; title = string(get(nb, "title", "")),
                            outline = get(nb, "outline", String[]), show = string(get(nb, "show", "")),
-                           drop_in = string(get(nb, "drop_in", "")), hub = "hosted", address = string(get(nb, "address", "")))
+                           drop_in = string(get(nb, "drop_in", "")), hub = "hosted", address = string(get(nb, "address", "")),
+                           source = get(nb, "source", nothing))
         catch e
             @warn "A hosted hub's notebook card was not recorded" project exception = e
         end

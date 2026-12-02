@@ -604,6 +604,41 @@ end
     close(kb)
 end
 
+@zset "a room keeps the repository its notebook is in, for those it admits, and only a published one" begin
+    sh = shared_config(sign_up = :open, default_role = "Reader")
+    kb = open_kb(temp_config(; shared = sh, layers = Layer[], slate = K.SlateConfig(shared = true)))
+    K.ensure_roles!(kb)
+    account(email) = (uid = K.sign_in!(kb, sh, "Campus", email; email, verified = true); K.set_roles!(kb, uid, ["Learner"]); uid)
+    as(uid) = K.session_caller(kb, K.start_session!(kb, uid, sh))
+    ada, bea, cy = account("ada@x.org"), account("bea@x.org"), account("cy@x.org")
+    K.create_project!(kb, "Reefs"; key = "RF", owner = ada, by = K.person("Ada"))
+    foreach(u -> K.set_member!(kb, "RF", u, "contributor"), (bea, cy))
+    commit = "0123456789abcdef0123456789abcdef01234567"
+    src(; kw...) = Dict{String,Any}("remote" => "https://github.com/reefs/survey.git", "commit" => commit,
+                                    "path" => "notebooks/survey.jl", "changed" => ["src/Reefs.jl"], kw...)
+
+    r = K.room_notebook!(kb, as(ada), "RF", "doc-1"; title = "Survey", hub = "own", source = src())
+    @test r.source == src()
+    # A card without a source leaves the room's as it was; the ticket says it.
+    @test K.room_notebook!(kb, as(bea), "RF", "doc-1"; title = "Survey", hub = "own").source["commit"] == commit
+    @test K.room_source(kb, "RF/doc-1")["path"] == "notebooks/survey.jl"
+    # Only an address another machine fetches from, a full commit and a path inside the repository.
+    for bad in (src(remote = "/Users/ada/reefs"), src(remote = "file:///srv/reefs.git"), src(commit = "0123abc"),
+                src(path = "../elsewhere.jl"), src(path = "/etc/passwd"))
+        @test K.room_source(bad) === nothing
+        @test K.room_notebook!(kb, as(bea), "RF", "doc-1"; title = "Survey", source = bad).source["commit"] == commit
+    end
+    @test K.room_source(src(remote = "git@github.com:reefs/survey.git", changed = ["a.jl", "../b.jl"]))["changed"] == ["a.jl"]
+    # A newer commit from anyone in the room replaces it.
+    newer = "fedcba9876543210fedcba9876543210fedcba98"
+    @test K.room_notebook!(kb, as(bea), "RF", "doc-1"; title = "Survey", source = src(commit = newer, changed = String[])).source["commit"] == newer
+    # Shared with Bea alone: Cy neither reads nor changes it.
+    K.set_room_members!(kb, as(ada), "RF", "doc-1", [bea])
+    r = K.room_notebook!(kb, as(cy), "RF", "doc-1"; title = "Survey", source = src())
+    @test r.source === nothing && K.room_source(kb, "RF/doc-1")["commit"] == newer
+    close(kb)
+end
+
 @zset "a hosted project's page lists the notebooks its hub keeps, each opened through the hub's sign-in" begin
     hub = K.HTTP.serve!("127.0.0.1", 0) do r
         r.target == "/api/hosted/notebooks" || return K.HTTP.Response(404)

@@ -41,6 +41,44 @@ migration!(36, [
         user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
         PRIMARY KEY (room, user_id))"""])
 
+# A notebook's source: the repository its hub has it in, so a hub that joins its room can check out the
+# same commit and run the notebook with its project. Only what a repository's remote can hold is kept:
+# its address, a commit, the notebook's path in it, and the names of files that hub changed without
+# committing (never their content).
+migration!(40, ["ALTER TABLE room_notebooks ADD COLUMN source TEXT NOT NULL DEFAULT ''"])
+
+# An address another machine can fetch from: http(s), ssh or git, or `user@host:path`. Not a local path or file://.
+const PUBLISHED_REMOTE = r"^(?:(?:https?|ssh|git)://[^\s/]+/\S+|[A-Za-z0-9._-]+@[A-Za-z0-9.-]+:\S+)$"
+
+_repository_path(p) = p isa AbstractString && 0 < length(p) <= 300 && !startswith(p, "/") && !occursin(r"[\\\x00-\x1f]", p) &&
+                      !any(==(".."), split(p, '/'))
+
+"""
+    room_source(s) -> Union{Dict,Nothing}
+
+Source `s`, a notebook's repository as its hub sends it, as a room keeps it: `remote` (an address
+another machine can fetch from), `commit` (its full hash), `path` (the notebook's, in the repository)
+and `changed` (up to 20 paths its hub has changed without committing); `nothing` when it is not one.
+"""
+function room_source(s)
+    s isa AbstractDict || return nothing
+    remote, commit, path = strip(string(get(s, "remote", ""))), lowercase(strip(string(get(s, "commit", "")))), strip(string(get(s, "path", "")))
+    (length(remote) <= 300 && occursin(PUBLISHED_REMOTE, remote)) || return nothing
+    occursin(r"^(?:[0-9a-f]{40}|[0-9a-f]{64})$", commit) || return nothing
+    _repository_path(path) || return nothing
+    ch = get(s, "changed", Any[])
+    changed = String[String(x) for x in (ch isa AbstractVector ? ch : Any[]) if _repository_path(x)]
+    return Dict{String,Any}("remote" => String(remote), "commit" => String(commit), "path" => String(path),
+                            "changed" => changed[1:min(end, 20)])
+end
+
+"The source room `room`'s notebook was last given (see [`room_source`](@ref)), or `nothing`."
+function room_source(kb::KB, room::AbstractString)
+    s = scalar(kb, "SELECT source FROM room_notebooks WHERE room = ?", (room,))
+    (s isa AbstractString && !isempty(s)) || return nothing
+    return try JSON.parse(s) catch; nothing end
+end
+
 "How a person, or a notebook, may be seen: not at all, that they are in it, or with its outline and figure."
 const SHOW_LEVELS = ("off", "visible", "details")
 "How a person, or a notebook, may be joined: not at all, by asking, or straight away."
@@ -70,16 +108,19 @@ function set_slate_settings!(kb::KB, uid::Integer; show::AbstractString = "", dr
 end
 
 """
-    room_notebook!(kb, caller, project, document; title, outline, show, drop_in, hub, address) -> NamedTuple
+    room_notebook!(kb, caller, project, document; title, outline, show, drop_in, hub, address, source) -> NamedTuple
 
 What `caller`'s page says of the notebook in `document`'s room of `project`, which they contribute to:
 its `title`, `outline` (its section headings), its own `show` and `drop_in` (`""` to leave them to its
 people), where it runs (`hub`: `hosted` or `own`) and, hosted, its `address` on the hub's host. They are
 recorded as one of its contributors. `caller` may be the project's hosted hub, for a notebook it serves.
+A `source` (see [`room_source`](@ref)) from someone the room admits replaces the one it had; without
+one it stays. Returns `(; room, title, source)`, `source` the room's now, for those it admits.
 """
 function room_notebook!(kb::KB, caller::Caller, project::AbstractString, document::AbstractString;
                         title::AbstractString = "", outline = String[], show::AbstractString = "",
-                        drop_in::AbstractString = "", hub::AbstractString = "", address::AbstractString = "")
+                        drop_in::AbstractString = "", hub::AbstractString = "", address::AbstractString = "",
+                        source = nothing)
     # The project's own hosted hub (`hosted_server`) speaks for the notebooks it serves.
     key = caller.via == :hosted_hub ? (collab_reaches(kb, caller, project) ? uppercase(strip(project)) : error("Not this project's server")) :
           need_project!(kb, caller, project, CONTRIBUTE)
@@ -91,18 +132,22 @@ function room_notebook!(kb::KB, caller::Caller, project::AbstractString, documen
     (isempty(address) || startswith(address, "/")) && !startswith(address, "//") || error("A hosted notebook's address is a path on its hub's host")
     heads = String[first(strip(String(h)), 120) for h in (outline isa AbstractVector ? outline : String[]) if h isa AbstractString][1:min(end, 60)]
     room = collab_room(key, doc)
+    admitted = room_admits(kb, caller, room)
+    src = admitted ? room_source(source) : nothing
     transaction(kb) do
-        execute!(kb, """INSERT INTO room_notebooks (room, project, document, title, outline, show, drop_in, hub, address, changed_at, owner_id)
-                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        execute!(kb, """INSERT INTO room_notebooks (room, project, document, title, outline, show, drop_in, hub, address, changed_at, owner_id, source)
+                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                         ON CONFLICT(room) DO UPDATE SET title = excluded.title, outline = excluded.outline, show = excluded.show,
                           drop_in = excluded.drop_in, hub = excluded.hub, address = excluded.address, changed_at = excluded.changed_at,
-                          owner_id = coalesce(room_notebooks.owner_id, excluded.owner_id)""",
-                 (room, key, doc, first(strip(title), 200), JSON.json(heads), show, drop_in, hub, first(address, 300), now_iso(), caller.user_id))
+                          owner_id = coalesce(room_notebooks.owner_id, excluded.owner_id),
+                          source = CASE WHEN excluded.source = '' THEN room_notebooks.source ELSE excluded.source END""",
+                 (room, key, doc, first(strip(title), 200), JSON.json(heads), show, drop_in, hub, first(address, 300), now_iso(), caller.user_id,
+                  src === nothing ? "" : JSON.json(src)))
         caller.user_id === nothing || execute!(kb, """INSERT INTO room_contributors (room, user_id, first_at, last_at) VALUES (?, ?, ?, ?)
                                                      ON CONFLICT(room, user_id) DO UPDATE SET last_at = excluded.last_at""",
                                                (room, caller.user_id, now_iso(), now_iso()))
     end
-    return (; room, title = first(strip(title), 200))
+    return (; room, title = first(strip(title), 200), source = admitted ? room_source(kb, room) : nothing)
 end
 
 "The people room `room` is shared with by choice, by account id; empty when it is shared with its whole project."
@@ -373,7 +418,7 @@ route!("POST", "/api/projects/:key/collab/notebook"; need = "tasks.edit", projec
     b = json_body(c)
     room_notebook!(c.kb, c.caller, c[:key], String(get(b, "document", "")); title = String(get(b, "title", "")),
                    outline = get(b, "outline", String[]), show = String(get(b, "show", "")), drop_in = String(get(b, "drop_in", "")),
-                   hub = String(get(b, "hub", "")), address = String(get(b, "address", "")))
+                   hub = String(get(b, "hub", "")), address = String(get(b, "address", "")), source = get(b, "source", nothing))
 end
 
 route!("POST", "/api/projects/:key/collab/shot"; need = "tasks.edit", project = CONTRIBUTE) do c
