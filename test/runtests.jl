@@ -128,10 +128,16 @@ function standin_qdrant()
     return qdrant, colls, qport
 end
 
-# The suite, in files included in its testset: each testset in them is a statement of its own, compiled
-# when it runs. As one block, the whole suite would be compiled as a single function before its first
-# test ran, which takes many minutes.
+# A shared service's config, as the tests that sign people in use it.
+shared_config(; kw...) = K.SharedConfig(; base_url = "http://127.0.0.1:8800", admins = ["boss@example.org"], kw...)
+
+# The suite, a file for each area, included in its testset: each testset in them is a statement of its
+# own, compiled when it runs. As one block, the whole suite would be compiled as a single function
+# before its first test ran, which takes many minutes.
+const AREAS = ["documents", "ingest", "library", "records", "codebases", "search", "explore", "agents",
+               "dataset", "projects", "service", "site", "backups", "running", "collab", "integration"]
 @testset "Zemi" begin
-    include("suite.jl")
-    include("shared_tests.jl")
+    for area in AREAS
+        include(area * ".jl")
+    end
 end

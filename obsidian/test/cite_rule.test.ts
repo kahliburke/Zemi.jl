@@ -1,4 +1,4 @@
-// The plugin reads citations as Zemi does (see obsidian.jl and the vault's tests in test/suite.jl).
+// The plugin reads citations as Zemi does (see obsidian.jl and the vault's tests in test/library.jl).
 import { strict as assert } from 'node:assert'
 import { citationGroups, citations } from '../src/cite_rule'
 
