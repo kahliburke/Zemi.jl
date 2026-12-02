@@ -615,7 +615,8 @@ end
     foreach(u -> K.set_member!(kb, "RF", u, "contributor"), (bea, cy))
     commit = "0123456789abcdef0123456789abcdef01234567"
     src(; kw...) = Dict{String,Any}("remote" => "https://github.com/reefs/survey.git", "commit" => commit,
-                                    "path" => "notebooks/survey.jl", "changed" => ["src/Reefs.jl"], kw...)
+                                    "path" => "notebooks/survey.jl", "changed" => ["src/Reefs.jl"],
+                                    (String(k) => v for (k, v) in kw)...)
 
     r = K.room_notebook!(kb, as(ada), "RF", "doc-1"; title = "Survey", hub = "own", source = src())
     @test r.source == src()
