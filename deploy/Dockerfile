@@ -6,7 +6,17 @@
 #
 # The config, the data and Julia's later installs are volumes (see compose.yaml). Agents are not in
 # it: an image built FROM this one installs the group's own for the zemi user.
-FROM ubuntu:26.04
+
+# The CPUs the compiled code is made for: a range of each architecture's, as Julia's own builds have,
+# so the image runs its compiled code on another machine's CPU than the one that built it rather than
+# compiling everything again at its first start.
+ARG TARGETARCH
+FROM ubuntu:26.04 AS base-amd64
+ENV JULIA_CPU_TARGET="generic;sandybridge,-xsaveopt,clone_all;haswell,-rdrnd,base(1);x86-64-v4,-rdrnd,base(1)"
+FROM ubuntu:26.04 AS base-arm64
+ENV JULIA_CPU_TARGET="generic;cortex-a57;thunderx2t99;carmel,clone_all;apple-m1,base(3);neoverse-512tvb,base(3)"
+
+FROM base-${TARGETARCH}
 
 ARG JULIA_VERSION=1.13.3
 ARG TARGETARCH
