@@ -1,5 +1,5 @@
 migration!(30, ["ALTER TABLE summaries ADD COLUMN read_mode TEXT"])
-migration!(34, ["ALTER TABLE summaries ADD COLUMN cache_read_tokens INTEGER",
+migration!(39, ["ALTER TABLE summaries ADD COLUMN cache_read_tokens INTEGER",
                 "ALTER TABLE summaries ADD COLUMN cache_creation_tokens INTEGER"])
 
 "Reported token counts across stored summaries. An unreported counter sums to NULL."
