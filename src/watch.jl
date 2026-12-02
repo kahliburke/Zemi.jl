@@ -241,7 +241,7 @@ function take_watched!(kb::KB; progress = msg -> nothing, cancelled = () -> fals
     c = kb.config
     rows = query(kb, """SELECT doc_id AS id, relevance, coalesce(reason, '') AS reason, taken FROM watch
                         WHERE relevance IS NOT NULL AND ((taken IS NULL AND doc_id NOT IN (SELECT doc_id FROM papers))
-                            OR (taken = 'deferred' AND doc_id IN (SELECT doc_id FROM papers)))
+                            OR (taken = 'deferred' AND doc_id IN (SELECT doc_id FROM papers WHERE access = 'open')))
                           AND doc_id NOT IN (SELECT doc_id FROM dropped WHERE restored_at IS NULL)
                         ORDER BY relevance DESC, score DESC, found_at, doc_id""")
     read = [String(r.id) for r in rows if r.relevance >= c.watch_read_from]
@@ -280,7 +280,7 @@ function take_watched!(kb::KB; progress = msg -> nothing, cancelled = () -> fals
             continue
         end
         read_in_full([id], m -> progress("reading new paper $i of $(length(read)) in full: $m")) === false && break
-        execute!(kb, "UPDATE watch SET taken = 'read', taken_at = ? WHERE doc_id = ?", (now_iso(), id))
+        execute!(kb, "UPDATE watch SET taken = 'read', taken_at = ? WHERE doc_id = ?", (at, id))
         push!(done, id)
     end
     return (; read = done, recorded)

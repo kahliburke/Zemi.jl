@@ -962,7 +962,6 @@ end
         close(kb)
     end
 end
-end
 
 @zset "automatic watch reading budget" begin
     c = temp_config(layers = Layer[], watch_daily_reads = 1, watch_weekly_reads = 2)
