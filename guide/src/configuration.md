@@ -95,6 +95,14 @@ clusters keep their papers, and so their names. `resolution` under `[landscape]`
 notes included, with the links people made drawn between them: citations between papers, references
 in notes and records, a finding's evidence, a task's links. It needs a running server.
 
+```@raw html
+<figure class="shot tour">
+  <video controls muted playsinline preload="none" :poster="'video/explore-tour.jpg'">
+    <source :src="'video/explore-tour.mp4'" type="video/mp4">
+  </video>
+</figure>
+```
+
 It maps the documents read in full. **Include abstract only** adds the papers known only by their
 title and abstract (recorded but not yet read, or found by the watch), on a map of every document laid
 out and clustered afresh. Their citations are drawn from the reference lists fetched for them (see
@@ -167,6 +175,9 @@ progress over the map. Too few documents to lay out are said to be so.
 
 A paper's or record's page shows its neighbourhood in a small map, with **Explore from here**. The
 map is made with the landscape in a sync, and when the page is opened after documents changed.
+
+A static copy of the site draws the map it was built with, of the documents open to anyone. Its
+search matches titles, and mapping a cluster or a search by itself needs the service.
 
 ### Explore authors and co-publications
 

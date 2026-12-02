@@ -6,10 +6,10 @@
 #   bash install-personal.sh BRANCH          Zemi from a branch of github.com/kahliburke/Zemi.jl
 #   bash install-personal.sh ~/path/Zemi.jl  Zemi from a checkout on this machine
 #
-# Each part is skipped where this account already has it: Julia, Poppler's pdftoppm (Claude Code
-# reads long PDFs with it), Ollama (search by meaning), Git and Claude Code (agents that summarize),
-# then Kaimon and Zemi, with Kaimon set up to run Zemi: the questions of its first run answered for
-# one person's machine.
+# Each of these is skipped where this account already has it: Julia, Poppler's pdftoppm (Claude Code
+# reads long PDFs with it), Ollama (search by meaning), Git and Claude Code (agents that summarize).
+# Kaimon and Zemi are installed or updated to their latest releases (Zemi as named, when a branch or
+# checkout is given), and Kaimon sets itself up to run Zemi on one person's machine.
 # On macOS it installs through Homebrew. On Linux it uses the system's packages where sudo is allowed
 # and installs into ~/.local where it is not. For a group's shared server, see deploy/install.sh.
 set -euo pipefail
@@ -130,50 +130,34 @@ else
 fi
 
 step "Kaimon and Zemi"
-if [ -z "$source" ]; then zemi='Pkg.Apps.add("Zemi")'
+if [ -z "$source" ]; then zemi='Pkg.Apps.add("Zemi"); Pkg.Apps.update("Zemi")'
 elif [ -d "$source" ]; then zemi="Pkg.Apps.develop(path = raw\"$(cd "$source" && pwd)\")"
 else zemi="Pkg.Apps.add(PackageSpec(url = \"https://github.com/kahliburke/Zemi.jl\", rev = raw\"$source\"))"
 fi
-printf 'using Pkg\nPkg.Apps.add("Kaimon")\n%s\n' "$zemi" > "$work/apps.jl"
+# Kaimon, and Zemi unless a source is named, at their latest releases: installs already here are
+# brought up to them.
+printf 'using Pkg\nPkg.Apps.add("Kaimon")\nPkg.Apps.update("Kaimon")\n%s\n' "$zemi" > "$work/apps.jl"
 julia --startup-file=no "$work/apps.jl"
 installed+=("Kaimon" "Zemi")
 
 step "Kaimon settings"
-# The answers to Kaimon's first-run setup, for one person on their own machine: only this account's
-# programs reach it, with no keys; it searches code through Ollama, with the model Zemi uses, and a
-# Qdrant it runs; Claude Code reaches its tools, the knowledge base's among them. A Kaimon that sets
-# itself up so does it; an older one is set up here. Settings already there are left as they are.
+# Kaimon sets itself up for one person on their own machine: only this account's programs reach it,
+# with no keys; it searches code through Ollama, with the model Zemi uses, and a Qdrant it runs;
+# Claude Code reaches its tools, the knowledge base's among them. Settings already there are kept.
 kaimon="$HOME/.julia/bin/kaimon"
-if "$kaimon" --help 2>/dev/null | grep -q -- --setup-defaults; then
-    "$kaimon" --setup-defaults --embedding-model qwen3-embedding:4b
-else
-    settings=${KAIMON_CONFIG_DIR:-${XDG_CONFIG_HOME:-$HOME/.config}/kaimon}/config.json
-    if [ -f "$settings" ]; then echo "Found $settings"
-    else
-        mkdir -p "$(dirname "$settings")"
-        # gate_setup_version: other Julia sessions are left alone.
-        printf '{\n  "mode": "lax",\n  "api_keys": [],\n  "allowed_ips": ["127.0.0.1", "::1"],\n  "port": 2828,\n  "created_at": %s,\n  "editor": "vscode",\n  "gate_setup_version": 1\n}\n' \
-            "$(date +%s)" > "$settings"
-        chmod 600 "$settings"
-        echo "Wrote $settings"
-    fi
-    # Code search through Ollama with the model Zemi uses, so one model serves both.
-    search="$(dirname "$settings")/search.json"
-    if [ -f "$search" ]; then echo "Found $search"
-    else
-        printf '{\n  "version": 1,\n  "projects": {},\n  "embedding_model": "qwen3-embedding:4b",\n  "embedding": {"backend": "ollama"}\n}\n' > "$search"
-        echo "Wrote $search"
-    fi
-    # Qdrant, where Kaimon runs it from, installed as Kaimon installs it.
-    julia --startup-file=no --project="$HOME/.julia/environments/apps/Kaimon" \
-        -e 'import Kaimon; Kaimon.managed_qdrant_installed() || run(Kaimon.qdrant_install_command())'
-    # Claude Code reaches Kaimon's tools, and the knowledge base's among them, at Kaimon's address: with
-    # no key while Kaimon takes none from this machine's programs.
-    port=$(sed -n 's/^ *"port": *\([0-9]*\).*/\1/p' "$settings" | head -1)
-    if grep -q '"mode": *"lax"' "$settings" && have claude && ! claude mcp get kaimon >/dev/null 2>&1; then
-        claude mcp add --scope user --transport http kaimon "http://localhost:${port:-2828}/mcp"
-    fi
-fi
+"$kaimon" --help 2>/dev/null | grep -q -- --setup-defaults ||
+    fail "The Kaimon installed can't set itself up (it is older than 2.15). Update it with: julia -e 'using Pkg; Pkg.Apps.update(\"Kaimon\")', then run this again."
+"$kaimon" --setup-defaults --embedding-model qwen3-embedding:4b
+# A KaimonGate added to Julia's global environment, which connects every REPL to Kaimon, is updated as
+# Kaimon offers when started by hand. A dev or path install is left as it is.
+env -u JULIA_PROJECT -u JULIA_LOAD_PATH julia --startup-file=no -e '
+    using Pkg
+    g = get(Pkg.dependencies(), Base.UUID("5ee84a8c-75bd-412f-a7b8-4e6463aa635f"), nothing)
+    if g !== nothing && g.is_direct_dep && !g.is_tracking_path
+        try Pkg.update("KaimonGate") catch e
+            @warn "KaimonGate in the global environment was not updated: run ]update KaimonGate there" exception = e
+        end
+    end'
 zemi kaimon
 
 # Julia's apps and Claude Code on the PATH of new shells (juliaup puts its own folder there).

@@ -9,13 +9,14 @@
 import { ref, computed, watch, onMounted, onBeforeUnmount } from 'vue'
 import { closeOnEscape } from './kbDialog'
 
-const props = defineProps<{ name: string }>()
+// `start`: where it is the first time, before the person moves it (on the right by default).
+const props = defineProps<{ name: string; start?: 'right' | 'bottom' | 'float' }>()
 const emit = defineEmits<{ close: []; space: [{ right: number; bottom: number }] }>()
 
 type Placement = 'right' | 'bottom' | 'float'
 type State = { placement: Placement; width: number; height: number; float: { x: number; y: number; w: number; h: number } }
 const KEY = `kb-dock-${props.name}`
-const state = ref<State>({ placement: 'right', width: 576, height: 360, float: { x: 0, y: 0, w: 560, h: 520 } })
+const state = ref<State>({ placement: props.start ?? 'right', width: 576, height: 360, float: { x: 0, y: 0, w: 560, h: 520 } })
 // A window too narrow for a panel beside the page, or one below it, takes it full screen.
 const NARROW = '(max-width: 767px)'
 const narrow = ref(false)

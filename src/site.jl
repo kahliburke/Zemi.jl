@@ -893,6 +893,8 @@ function write_site(kb::KB, dir::AbstractString, public::AbstractString; related
     landscape === nothing ? rm(joinpath(public, "landscape.json"); force = true) :
                             write(joinpath(public, "landscape.json"), JSON.json(landscape))
     step("wrote the papers of the day and the watch")
+    cards = write_explore_site!(kb, public; write)
+    step("wrote the explore page's map and $cards cards")
     code = write_code_site(kb, joinpath(dir, "code"), joinpath(public, "code"); write)
     records = write_records_page(kb, dir; write)
     step("wrote the codebases' pages")

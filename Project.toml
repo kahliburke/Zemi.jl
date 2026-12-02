@@ -1,6 +1,6 @@
 name = "Zemi"
 uuid = "0e5eba47-1706-456b-9465-8f454330c072"
-version = "0.5.1"
+version = "0.6.0"
 authors = ["Kahli Burke <kahli@kahliburke.com>"]
 
 [deps]
@@ -53,8 +53,8 @@ FileWatching = "1.11.0"
 Graphs = "1.13"
 HTTP = "2.8.0"
 JSON = "1.10.0"
-Kaimon = "2.11"
-KaimonGate = "1.7"
+Kaimon = "2.16"
+KaimonGate = "1.9"
 LeidenClustering = "0.1"
 MuPDF_jll = "1.28"
 OpenSSL_jll = "3"

@@ -10,7 +10,8 @@ export type Layer = { name: string; label: string; description: string; model: s
 // Who the API is answering and what they may do: in the shared service the person signed in, with
 // their roles' permissions and today's allowances (null: no limit); run for one person, everything.
 export type Me = { name: string; id: string; email: string; via: 'local' | 'session' | 'token' | 'anonymous';
-                   permissions: string[]; quotas: Record<string, number | null>; admin?: string | null }
+                   permissions: string[]; quotas: Record<string, number | null>; admin?: string | null
+                   offer_notifications?: boolean }
 // `build`: the site's build served; `building`: how long a new one has been building (seconds).
 export type Status = { papers: number; processed: number; passages: number;
                        keyword: { default: boolean; description: string }; layers: Layer[];
@@ -162,12 +163,13 @@ export function latest() {
 // Start what a component does with the API once it answers, only if the component is still there
 // then: `start` may return a function that stops it (a timer, a listener), run when the component
 // goes. Registered before any wait, so nothing it starts outlives the page.
-export function onLive(start: () => void | (() => void) | Promise<void | (() => void)>) {
+// `andStatic` starts it on a static copy of the site too, for what can read the site's own files there.
+export function onLive(start: () => void | (() => void) | Promise<void | (() => void)>, andStatic = false) {
   let alive = true
   let stop: void | (() => void)
   onMounted(async () => {
     await connect()
-    if (!alive || mode.value !== 'live') return
+    if (!alive || (mode.value !== 'live' && !(andStatic && mode.value === 'static'))) return
     stop = await start()
     if (!alive) stop?.()
   })

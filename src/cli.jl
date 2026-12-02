@@ -20,6 +20,10 @@ const CLI_HELP = """
                                          --resummarize lets it replace agent summaries for more than a few
     zemi publish                         publish this knowledge base's stream of the dataset
     zemi pull                            import the dataset's streams
+    zemi export FOLDER [ID]... [--findings KEY,...]
+                                         write documents (every publishable one without IDs) to FOLDER as a
+                                         dataset, with the links between them, and the findings of the projects
+                                         KEY, for tools that read them without Zemi; reads the knowledge base only
     zemi bib [FILE]                      every paper and upload as BibTeX, to FILE or the terminal
     zemi references [--force]            fetch reference lists for the papers that have none fetched yet
                                          (--force: every paper again); nothing is summarized or embedded
@@ -39,10 +43,18 @@ const CLI_HELP = """
     zemi token revoke NAME               take NAME's key back
     zemi token add FILE                  install a key you were sent, and share the dataset it opens
     zemi token issuer                    save the Cloudflare API token that issues keys (asked for, not echoed)
+    zemi slate hub-secret PROJECT [--out FILE]
+                                         the secret PROJECT's hosted Slate hub shares with the knowledge base
+                                         ([slate.hosted]), for its container: to FILE (readable by its owner
+                                         only), or the terminal
     zemi admin [EMAIL]...                make EMAIL an admin of the shared service: an account with it gets
                                          the role back, otherwise it is invited as one and its first sign-in
                                          makes it an admin. Alone, who can administer it
     zemi backup [--keep NAME]            take a snapshot now ([backup] in the config), kept by NAME until deleted
+    zemi backup --vectors                snapshot the vectors (Qdrant's collections) now, kept beside the backups
+    zemi backups --vectors               the vectors' snapshots, the latest first
+    zemi restore --vectors [SNAPSHOT]    put the vectors back from a snapshot of them (the latest by default)
+    zemi reembed [--all]                 make the vectors Qdrant lacks again from the database's texts (all with --all)
     zemi backup --offsite [--background | --follow]
                                          copy the latest snapshot off this machine now ([backup.offsite]),
                                          showing how far it has got; --background sends it from a process
@@ -202,6 +214,14 @@ function cli(args::AbstractVector{<:AbstractString})
             r = publish!(db; progress = meter)
             done()
             println(format_publish(r))
+        elseif cmd == "export" && !isempty(rest)
+            i = findfirst(==("--findings"), rest)
+            keys = i === nothing || i == length(rest) ? String[] : String.(split(rest[i+1], ','))
+            ids = String[rest[k] for k in 2:length(rest) if i === nothing || !(k in (i, i + 1))]
+            r = export_folder!(kb(), expand_home(rest[1]); ids = isempty(ids) ? nothing : ids, findings = keys, progress = meter)
+            done()
+            println("Wrote $(r.documents) documents, $(r.links) links and $(r.findings) findings to $(rest[1])" *
+                    (isempty(r.incomplete) ? "" : "; $(length(r.incomplete)) without vectors Qdrant no longer has: $(join(r.incomplete, ", "))"))
         elseif cmd == "pull"
             r = pull!(kb(); progress = meter)
             done()
@@ -221,6 +241,62 @@ function cli(args::AbstractVector{<:AbstractString})
             println(references_report(r))
         elseif cmd == "admin"
             foreach(println, admin_cli(kb(), rest))
+        elseif cmd == "slate" && get(rest, 1, "") == "hub-secret" && length(rest) >= 2
+            c = validate(load_config())
+            project = uppercase(rest[2])
+            project in c.slate.projects || error("$project is not one of [slate.hosted] projects ($(join(c.slate.projects, ", ")))")
+            secret = slate_hub_secret(c.slate, project)
+            isempty(secret) && error("[slate.hosted] secret is not set, or its file is missing")
+            i = findfirst(==("--out"), rest)
+            if i === nothing || i == length(rest)
+                println(secret)
+            else
+                write_private(expand_home(rest[i+1]), secret * "\n")
+                println("Wrote $(project)'s hub secret to $(rest[i+1])")
+            end
+        elseif cmd == "slate" && get(rest, 1, "") == "app-secret" && length(rest) >= 3
+            c = validate(load_config())
+            project, app = uppercase(rest[2]), lowercase(rest[3])
+            haskey(get(c.slate.apps, project, Dict{String,String}()), app) || error("$project has no app $app in [slate.hosted.apps]")
+            secret = slate_app_secret(c.slate, project, app)
+            isempty(secret) && error("[slate.hosted] secret is not set, or its file is missing")
+            i = findfirst(==("--out"), rest)
+            if i === nothing || i == length(rest)
+                println(secret)
+            else
+                write_private(expand_home(rest[i+1]), secret * "\n")
+                println("Wrote $(project)'s $app secret to $(rest[i+1])")
+            end
+        elseif cmd == "backup" && "--vectors" in rest
+            c = validate(load_config())
+            kb()                                                   # Qdrant, as the knowledge base reaches it
+            dir = vectors!(c)
+            dir === nothing && error(VECTORS_STATE[].skipped)
+            s = first(vector_snapshots(c))
+            println("Snapshotted the vectors into $dir: ", join(("$l $(v["points"])" for (l, v) in sort!(collect(s.layers); by = first)), ", "),
+                    " points, $(round(s.bytes / 1e6; digits = 1)) MB")
+        elseif cmd == "backups" && "--vectors" in rest
+            c = validate(load_config())
+            snaps = vector_snapshots(c)
+            isempty(snaps) && println("No vectors' snapshots in $(vectors_dir(c)).")
+            for s in snaps
+                println(rpad(s.stamp, 20), Dates.format(s.at, "yyyy-mm-dd HH:MM"), " UTC  ", lpad(round(s.bytes / 1e6; digits = 1), 8), " MB  ",
+                        join(("$l $(v["points"])" for (l, v) in sort!(collect(s.layers); by = first)), ", "))
+            end
+        elseif cmd == "restore" && "--vectors" in rest
+            c = validate(load_config())
+            kb()
+            for r in restore_vectors!(c; stamp = option(rest, "--vectors"))
+                println(rpad(r.layer, 28), lpad(r.points, 8), " points into ", r.collection)
+            end
+        elseif cmd == "reembed"
+            db = kb()
+            gone = missing_vectors(db)
+            layers = "--all" in rest ? [l.name for l in db.config.layers] : [m.layer for m in gone]
+            isempty(layers) && (println("Qdrant holds every layer's vectors: nothing to embed again (--all does every layer)."); return 0)
+            r = reembed!(db; layers, progress = meter)
+            done()
+            println("Embedded $(r.units) unit(s) again in $(join(r.layers, ", ")) in $(r.seconds) s.")
         elseif cmd == "backup" && "--offsite-key" in rest
             file = something(option(rest, "--offsite-key"), joinpath(dirname(config_path()), "backup_key"))
             path = new_offsite_key!(expand_home(file))

@@ -2169,6 +2169,9 @@ end
             K.execute!(pub, "INSERT INTO embeddings VALUES (?, ?, ?, ?, ?, ?)", (layer.name, u.key, pid, K.text_sha(u.text), id, K.now_iso()))
         end
         K.execute!(pub, "INSERT INTO papers (doc_id, title, added_at, kind) VALUES ('doc-private', 'Mine', ?, 'paper')", (K.now_iso(),))
+        cites_corals(ids; _...) = (; found = K.Answers(i => [(arxiv = "2609.00001", doi = nothing, title = "Corals", authors = ["Bea Bard"], year = 2026)]
+                                                       for i in ids), error = "")
+        @test K.fetch_references!(pub, ["2609.00002"]; s2 = cites_corals).found == 1
 
         store = DirStore(mktempdir())
         r = publish!(pub; store)
@@ -2205,6 +2208,7 @@ end
         @test only(x.text for x in summaries(con, "2609.00001")) == "About corals."
         @test K.site_paper(con, "2609.00001"; related = false).provenance.read_mode == "pdf"
         @test classification(con, "2609.00001")["category"] == "physics.ao-ph"
+        @test [r.cites for r in K.paper_references(con, "2609.00002")] == ["2609.00001"]   # its fetched reference list goes with it
         @test any(startswith("c:2609.00001:"), K.keyword_ranking(con, "corals"))          # the keyword index is rebuilt
         got = K.fetch_vectors(K.collection_name(con.config, layer), ids)
         unit(v) = v ./ sqrt(sum(abs2, v))                  # cosine collections keep vectors at unit length
@@ -2294,6 +2298,63 @@ end
         @test pull!(fresh; store).imported == 1 && read(joinpath(freshdir, "fig-1.webp")) == new_fig
         @test isempty(K.own_documents(fresh, ["doc-private"]))
         close(pub); close(con); close(late); close(fresh)
+    finally
+        restore_qdrant!(saved)
+        close(qdrant)
+    end
+end
+
+@zset "exporting documents, their links and a project's findings for tools outside Zemi" begin
+    qdrant, colls, qport = standin_qdrant()
+    saved = qdrant_state()
+    K.Qdrant.use!("http://127.0.0.1:$qport")
+    try
+        layer = Layer(; name = "chunk-t", model = "m", unit = :chunk)
+        kb = open_kb(temp_config(qdrant_url = "http://127.0.0.1:$qport", layers = [layer]))
+        add_papers!(kb, ["2609.00001", "2609.00002"])
+        head(t) = K.Piece(:heading, 1, (0.0, 0.0, 0.0, 0.0), t, 1, 1, "")
+        body(t) = K.Piece(:paragraph, 1, (0.0, 0.0, 0.0, 0.0), t, 1, 0, "")
+        K.store_parse!(kb, "2609.00001", K.ParsedPaper(1, [head("1. Body"), body("Corals feed on plankton at night.")],
+                                                       [K.Section(1, 1, "1", "1. Body", "1. Body", 1, 1)]))
+        p1, p2 = K.paper_id(kb, "2609.00001"), K.paper_id(kb, "2609.00002")
+        coll = K.ensure_layer!(kb, layer, 3)
+        units = K.units(kb, layer, "2609.00001")
+        ids = [K.point_id(layer.name, u.key) for u in units]
+        K.upsert_vectors!(coll, ids, [Float32[0.5, -0.25, 1.0] for _ in units], [merge(u.payload, Dict("unit" => u.key)) for u in units])
+        for (u, id) in zip(units, ids)
+            K.execute!(kb, "INSERT INTO embeddings VALUES (?, ?, ?, ?, ?, ?)", (layer.name, u.key, p1, K.text_sha(u.text), id, K.now_iso()))
+        end
+        K.execute!(kb, "INSERT INTO document_links (from_id, to_id, kind) VALUES (?, ?, 'cites')", (p2, p1))
+        K.execute!(kb, "INSERT INTO papers (doc_id, title, added_at, kind) VALUES ('doc-private', 'Mine', ?, 'paper')", (K.now_iso(),))
+        ada = K.person("Ada")
+        K.create_project!(kb, "Reefs"; key = "RF", by = ada)
+        ref = K.create_finding!(kb, "RF", "Corals feed at night."; body = "From the field notes.",
+                                evidence = [(; kind = "paper", target = "2609.00001", excerpt = "Corals feed on plankton at night.", page = 1)], by = ada)
+
+        dir = mktempdir()
+        r = K.export_folder!(kb, dir; findings = ["rf"])
+        @test r == (; documents = 2, incomplete = String[], links = 1, findings = 1)     # the unshared upload stays home
+        m = K.JSON.parsefile(joinpath(dir, "streams", "export.json"))
+        @test sort(collect(keys(m["documents"]))) == ["2609.00001", "2609.00002"] && m["dims"] == Dict("chunk-t" => 3)
+        @test isfile(joinpath(dir, "profile.json"))
+        object(dir_, hash) = K.JSON.parse(String(K.gunzip(read(joinpath(dir, dir_, hash * ".json.gz")))))
+        doc = object("docs", m["documents"]["2609.00001"]["hash"])
+        @test doc["chunks"][1]["text"] == "Corals feed on plankton at night." && length(doc["embeddings"]) == length(units)
+        @test isfile(joinpath(dir, "docs", m["documents"]["2609.00001"]["hash"] * ".vec.gz"))
+        @test object("links", m["links"]) == [Dict("from" => "2609.00002", "to" => "2609.00001", "kind" => "cites")]
+        f = only(object("findings", m["findings"]))
+        @test f["ref"] == ref && f["claim"] == "Corals feed at night." && f["status"] == "draft"
+        @test only(f["evidence"])["target"] == "2609.00001" && only(f["evidence"])["relation"] == "supports" && only(f["evidence"])["page"] == 1
+        # Chosen documents only, and no findings unless asked for.
+        one = mktempdir()
+        @test K.export_folder!(kb, one; ids = ["2609.00002"]) == (; documents = 1, incomplete = String[], links = 1, findings = 0)
+        @test K.JSON.parsefile(joinpath(one, "streams", "export.json"))["findings"] === nothing
+        @test_throws ErrorException K.export_folder!(kb, mktempdir(); ids = ["2609.99999"])
+        # A vector Qdrant lost: the document is written without it, and the knowledge base keeps its record.
+        pop!(colls[coll], string(first(ids)))
+        @test K.export_folder!(kb, mktempdir(); ids = ["2609.00001"]).incomplete == ["2609.00001"]
+        @test K.scalar(kb, "SELECT count(*) FROM embeddings WHERE point_id = ?", (first(ids),)) == 1
+        close(kb)
     finally
         restore_qdrant!(saved)
         close(qdrant)
@@ -2419,6 +2480,8 @@ end
     ada, bea, con = member(:publish, "ada"), member(:publish, "bea"), member(:consume)
     write_page(ada, "Written by Ada.")
     write(joinpath(mkpath(K.content_path(ada.config, "notebooks")), "Manifest.toml"), "each machine's own")
+    # A project's own files are its members' alone: the streams do not carry them.
+    write(joinpath(mkpath(K.project_notebooks_dir(ada.config, "RF")), "survey.jl"), "members only")
     add_papers!(ada, ["2609.00001"])
     publish!(ada; store)
     @test only(keys(K.JSON.parsefile(joinpath(store.dir, "streams", "ada.json"))["content"])) == "pages/about.md"
@@ -2463,6 +2526,12 @@ end
     mkpath(K.content_path(ada.config, "notes")); write(K.content_path(ada.config, "notes", "kept.md"), "Ada's, in a folder.")
     pull!(ada; store)
     @test isfile(K.content_path(ada.config, "notes", "kept.md"))
+    # A stream naming a project's file anyway is not taken.
+    m = K.JSON.parsefile(joinpath(store.dir, "streams", "bea.json"))
+    m["content"]["projects/RF/notebooks/planted.jl"] = Dict("hash" => "0"^64, "base" => "", "at" => "2026-11-29T00:00:00Z")
+    write(joinpath(store.dir, "streams", "bea.json"), K.JSON.json(m))
+    pull!(ada; store)
+    @test !isfile(joinpath(K.project_notebooks_dir(ada.config, "RF"), "planted.jl"))
     @test K.safe_content_path("pages/a.md") && !K.safe_content_path("../a.md") && !K.safe_content_path("pages/../../a") &&
           !K.safe_content_path("/etc/passwd") && !K.safe_content_path("pages/.hidden")
     # The member on a new machine takes their stream as it is, and publishing it keeps what it carries;
@@ -2974,6 +3043,8 @@ end
     @test only(K.paper_references(kb, "doc-upload")).cites == "2401.00002"
     @test sort([c.doc_id for c in K.citing_papers(kb, "2401.00002")]) == ["2401.00001", "doc-upload"]
     @test isempty(K.paper_references(kb, "2401.00009"))
+    # Their links read as their lists say, after which nothing is behind (asked as reading them goes by).
+    @test K.links_behind(kb) && K.read_links!(kb) > 0 && !K.links_behind(kb)
     # Asked again: those with a list, and those with none found lately, are skipped; `force` asks again.
     @test K.fetch_references!(kb, ids; s2, openalex).found == 0 && length(asked) == 1
     @test K.fetch_references!(kb, ["2401.00001"]; s2, openalex, force = true).found == 1 && last(asked) == ["ARXIV:2401.00001"]
@@ -3259,6 +3330,17 @@ end
     @test f == "RF-F1" && "RF-F1" in ids(g) && ("2401.00002", "RF-F1") in pairs(g, "links")
     @test !("RF-F1" in ids(graph(as(bea))))
     @test ids(graph(as(ada); project = "RF")) == Set(["RF-F1", "2401.00002"])
+    # A finding resting on a task or on another finding stands beside the documents those reach; findings
+    # whose links reach no document have no place on the map and are left out.
+    t = K.create_task!(kb, "RF", "Count the reefs"; by = me)
+    K.link_task!(kb, t, "paper", "2401.00002"; by = me)
+    on_task = K.create_finding!(kb, "RF", "Counting takes a day"; task = t, by = me)
+    on_finding = K.create_finding!(kb, "RF", "Surveys stay fast"; evidence = [(; kind = "finding", target = f)], by = me)
+    lone = K.create_finding!(kb, "RF", "Reefs are loud"; by = me)
+    on_lone = K.create_finding!(kb, "RF", "So are their fish"; evidence = [(; kind = "finding", target = lone)], by = me)
+    g = graph(as(ada); kinds = ("paper", "record", "code", "resource", "finding", "task"))     # as the explore page asks
+    @test issubset([t, on_task, on_finding], ids(g)) && isdisjoint([lone, on_lone], ids(g))
+    @test Tuple(sort([t, on_task])) in pairs(g, "links") && Tuple(sort([f, on_finding])) in pairs(g, "links")
     # A document's card: a paper's own details, a watched paper's from the watch; another's note is none.
     K.execute!(kb, "UPDATE papers SET abstract = 'Surveys, fast.' WHERE doc_id = '2401.00002'")
     K.execute!(kb, """INSERT INTO watch (doc_id, title, authors, abstract, published, category, score, area, area_score, nearest, found_at)
@@ -3269,6 +3351,19 @@ end
     c6 = JSON.parse(String(card("2401.00006").body))
     @test c6["title"] == "Later work" && c6["abstract"] == "Later." && c6["authors"] == ["Bo Bard"] && c6["published"] == "2024-01-02"
     @test card(mine).status == 200 && card(mine, bea).status == 404 && card("2401.09999").status == 404
+    # A static copy's map, as one not signed in sees it: no one's private note, no finding; a card for each
+    # document, with its nearest on each map and its page's path on the site.
+    public = mktempdir()
+    static(f) = JSON.parsefile(joinpath(public, "kb-data", "explore", f))
+    cards = K.write_explore_site!(kb, public)
+    sa = static("all.json")
+    @test ids(sa) == Set(["2401.00001", "2401.00002", "2401.00005", "2401.00006", rec]) && cards == length(ids(sa))
+    @test issubset(ids(static("read.json")), ids(sa)) && !isfile(joinpath(public, "kb-data", "explore", "docs", K.page_slug(mine) * ".json"))
+    s2 = static("docs/2401-00002.json")
+    @test s2["abstract"] == "Surveys, fast." && s2["page"] == "papers/2401-00002" && startswith(s2["cite"], "[@")
+    @test s2["near"]["all"] == [["2401.00001", 0.9], ["2401.00005", 0.5]] && isempty(s2["near"]["read"])
+    @test static("docs/2401-00006.json")["page"] == "https://arxiv.org/abs/2401.00006"
+    @test only(n for n in sa["nodes"] if n["id"] == "2401.00001")["page"] == "papers/2401-00001"
     # Through the API, which starts reading the links behind; the map is made only where Qdrant
     # answers (here none: nothing more to do once the links are read).
     @test K.links_behind(kb) && !K.can_map(kb)
@@ -4980,6 +5075,7 @@ end
     @test joinpath(homedir(), ".ssh") in denied
     @test isempty(K.confinement_env(K.Config(; shared = K.SharedConfig(; confine_agents = false)), nothing))
     @test K.load_config(cfg).shared.confine_agents                                    # on unless turned off
+    @test K.shared_config(Dict()).offer_notifications && !K.shared_config(Dict("offer_notifications" => false)).offer_notifications
     Sys.islinux() || @test isempty(@test_logs (:warn, r"not confined") K.confinement_env(c, nothing))
 
     # An agent reads what its folder links to, and its file tools stay in its folder.
@@ -6202,6 +6298,8 @@ end
     tools = create_tools(G.GateTool)
     @test Set(t.name for t in tools) ==
           Set(["search", "paper", "read", "figures", "figure", "page", "references", "similar", "ingest", "add_pdf", "ingest_code", "papers", "records", "status", "daily", "sync", "publish", "job_status",
+               "notebooks", "notebook_read", "notebook_add_cell", "notebook_edit_cell", "notebook_run", "notebook_view", "notebook_inspect",
+               "notebook_rename_cell", "notebook_delete_cell", "project_chat", "project_say",
                "projects", "tasks", "task", "next_task", "plan", "task_update", "task_note", "task_note_edit", "task_diff", "task_link", "project_create", "project_codebase", "library", "library_add", "milestones",
                "milestone_create", "milestone_update", "milestone_activate", "milestone_done", "task_wait", "task_search", "task_match", "task_status", "task_attach", "media_upload", "media", "task_note_remove",
                "findings", "finding", "finding_draft", "finding_update", "finding_comment", "finding_evidence", "ingest_history"])
@@ -7917,6 +8015,68 @@ end
     end
 end
 
+@zset "the vectors' snapshots" begin
+    D = K.Dates
+    qdrant, colls, qport = standin_qdrant()
+    # An embedding service that gives every text the same vector: what re-embedding asks it for.
+    eport = 19000 + rand(0:999)
+    embedded = Ref(0)
+    embedder = K.HTTP.serve!("127.0.0.1", eport) do req
+        input = K.JSON.parse(String(req.body))["input"]
+        embedded[] += length(input)
+        K.HTTP.Response(200, K.JSON.json(Dict("data" => [Dict("index" => i - 1, "embedding" => [0.5, -0.25, 1.0]) for i in eachindex(input)])))
+    end
+    saved = qdrant_state()
+    K.Qdrant.use!("http://127.0.0.1:$qport")
+    try
+        ENV["ZEMI_TEST_EMBED_KEY"] = "k"
+        layer = Layer(; name = "chunk-t", model = "m", unit = :chunk, url = "http://127.0.0.1:$eport/v1", key = "env:ZEMI_TEST_EMBED_KEY")
+        c = temp_config(qdrant_url = "http://127.0.0.1:$qport", layers = [layer])
+        kb = open_kb(c)
+        add_papers!(kb, ["2609.00001"])
+        head(t) = K.Piece(:heading, 1, (0.0, 0.0, 0.0, 0.0), t, 1, 1, "")
+        body(t) = K.Piece(:paragraph, 1, (0.0, 0.0, 0.0, 0.0), t, 1, 0, "")
+        K.store_parse!(kb, "2609.00001", K.ParsedPaper(1, [head("1. Body"), body("Corals feed on plankton at night.")],
+                                                       [K.Section(1, 1, "1", "1. Body", "1. Body", 1, 1)]))
+        n = K.embed_paper!(kb, layer, "2609.00001")
+        coll = K.collection_name(c, layer)
+        @test n > 0 && length(colls[coll]) == n && isempty(K.missing_vectors(kb))
+        # A snapshot of each collection, kept beside the backups with what it holds.
+        @test K.vectors_due(c)
+        dir = K.vectors!(c)
+        snap = only(K.vector_snapshots(c))
+        @test isfile(joinpath(dir, "$coll.snapshot.zst")) && snap.layers["chunk-t"]["points"] == n && snap.bytes > 0
+        @test !K.vectors_due(c) && K.vectors_due(c; at = D.now(D.UTC) + D.Hour(25))
+        @test K.vectors_json(c)["count"] == 1 && K.vectors_json(c)["latest"] == snap.stamp
+        # Qdrant losing them is seen, and the snapshot puts them back.
+        empty!(colls[coll])
+        @test only(K.missing_vectors(kb)) == (; layer = "chunk-t", recorded = n, held = 0)
+        @test only(K.restore_vectors!(c)) == (; layer = "chunk-t", collection = coll, points = n)
+        @test isempty(K.missing_vectors(kb))
+        # Without a snapshot (after losing the machine), they are made again from the database's texts.
+        delete!(colls, coll)
+        @test only(K.missing_vectors(kb)).held == 0
+        before = embedded[]
+        r = K.reembed!(kb)
+        @test r.layers == ["chunk-t"] && r.units == n && embedded[] - before == n && length(colls[coll]) == n && isempty(K.missing_vectors(kb))
+        # A changed snapshot is refused; only the latest vectors_keep are kept.
+        f = joinpath(dir, "$coll.snapshot.zst")
+        write(f, read(f)[1:end-1])
+        @test_throws "SHA-256 differs" K.restore_vectors!(c)
+        K.snapshot_vectors!(c; at = D.now(D.UTC) + D.Day(1))
+        K.snapshot_vectors!(c; at = D.now(D.UTC) + D.Day(2))
+        @test length(K.vector_snapshots(c)) == 2 && !isdir(dir)
+        # One that would leave less than min_free_gb free is skipped, and says so.
+        tight = K.with_config(c; backup = K.BackupConfig(min_free_gb = 1e6))
+        @test K.snapshot_vectors!(tight) === nothing && occursin("GB free", K.VECTORS_STATE[].skipped)
+        close(kb)
+    finally
+        K.VECTORS_STATE[] = (; ok_at = "", seconds = 0.0, error = "", error_at = "", skipped = "")
+        restore_qdrant!(saved)
+        close(qdrant); close(embedder)
+    end
+end
+
 @zset "backups off this machine" begin
     D = K.Dates
     # Sealing: what is sealed opens only with its key, as the object it was sealed as, unchanged.
@@ -8259,8 +8419,8 @@ end
 end
 
 @zset "the personal installers agree" begin
-    # The Windows and the macOS/Linux installers pull the embedding model Zemi's default layers use, set
-    # Kaimon's code search to it, and answer Kaimon's first run alike.
+    # The Windows and the macOS/Linux installers pull the embedding model Zemi's default layers use, bring
+    # Kaimon up to its latest release, and have it set itself up with that model.
     kaimon = Base.require(Base.PkgId(Base.UUID("d3856c55-31fd-4246-b7e8-380411123c01"), "Kaimon"))
     bat = read(joinpath(pkgdir(K), "deploy", "windows", "install.bat"), String)
     sh = read(joinpath(pkgdir(K), "deploy", "install-personal.sh"), String)
@@ -8268,18 +8428,16 @@ end
     pulled_sh = split(match(r"for model in ([^;]*); do ollama pull", sh).captures[1])
     wanted = unique(l.model for l in K.default_layers())
     @test Set(pulled_bat) == Set(pulled_sh) == Set(wanted)
-    @test occursin("embedding_model = '$(only(wanted))'", bat) && occursin("\"embedding_model\": \"$(only(wanted))\"", sh)
-    @test occursin("backend = 'ollama'", bat) && occursin("{\"backend\": \"ollama\"}", sh)
-    # The same first-run answers: lax, this machine only, Kaimon's port, the gate setup done.
-    @test occursin("mode = 'lax'", bat) && occursin("\"mode\": \"lax\"", sh)
-    @test occursin("allowed_ips = @('127.0.0.1', '::1')", bat) && occursin("\"allowed_ips\": [\"127.0.0.1\", \"::1\"]", sh)
-    @test occursin("port = 2828", bat) && occursin("\"port\": 2828", sh)
-    v = kaimon.GATE_SETUP_VERSION
-    @test occursin("gate_setup_version = $v", bat) && occursin("\"gate_setup_version\": $v", sh)
-    @test occursin("http://localhost:\$(\$kaimon.port)/mcp", bat) && occursin("http://localhost:\${port:-2828}/mcp", sh)
-    # A Kaimon that sets itself up is asked to, with the same model; the answers above are for older ones.
+    @test occursin("Pkg.Apps.update(`\"Kaimon`\")", bat) && occursin("Pkg.Apps.update(\"Kaimon\")", sh)
     @test occursin("'kaimon --setup-defaults --embedding-model $(only(wanted))'", bat) &&
           occursin("\"\$kaimon\" --setup-defaults --embedding-model $(only(wanted))", sh)
+    # Kaimon has what the installers ask of it.
+    @test hasmethod(kaimon.setup_defaults!, Tuple{}, (:embedding_model,))
+    # A KaimonGate in the global environment is updated by both, unless it is a dev or path install.
+    gate = string(Base.PkgId(kaimon.KaimonGate).uuid)
+    for f in (bat, sh)
+        @test occursin("Base.UUID(\"$gate\")", f) && occursin("!g.is_tracking_path", f) && occursin("Pkg.update(\"KaimonGate\")", f)
+    end
 end
 
 @zset "persistent ingestion history" begin

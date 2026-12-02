@@ -69,12 +69,37 @@ restore_qdrant!(s) = ((K.Qdrant.ENDPOINT[], K.Qdrant.URL[], K.Qdrant.KEY[]) = s;
 function standin_qdrant()
     HTTP, JSON = K.HTTP, K.JSON
     colls = Dict{String,Dict{String,Any}}()
+    snapshots = Dict{Tuple{String,String},Vector{UInt8}}()      # (collection, name) => its points, as Qdrant would write them
     qport = 18000 + rand(0:999)
     ok(result) = HTTP.Response(200, JSON.json(Dict("status" => "ok", "result" => result)))
     qdrant = HTTP.serve!("127.0.0.1", qport) do req
         parts = split(strip(HTTP.URI(req.target).path, '/'), '/')
         raw = req.method == "GET" ? UInt8[] : Vector{UInt8}(req.body)     # (a GET's empty body is not bytes)
-        body = isempty(raw) ? Dict() : JSON.parse(String(raw))
+        multipart = occursin("multipart/form-data", HTTP.header(req, "Content-Type", ""))
+        body = isempty(raw) || multipart ? Dict() : JSON.parse(String(raw))
+        # Snapshots of a collection: written, downloaded, deleted, and a collection put back from one.
+        if length(parts) >= 3 && parts[1] == "collections" && parts[3] == "snapshots"
+            c = String(parts[2])
+            if req.method == "POST" && length(parts) == 3
+                haskey(colls, c) || return HTTP.Response(404, "{}")
+                name = "$c-$(length(snapshots) + 1).snapshot"
+                snapshots[(c, name)] = Vector{UInt8}(JSON.json(Dict(k => Dict("vector" => v, "payload" => p) for (k, (v, p)) in colls[c])))
+                return ok(Dict("name" => name, "size" => length(snapshots[(c, name)])))
+            elseif req.method == "GET" && length(parts) == 4
+                return haskey(snapshots, (c, parts[4])) ? HTTP.Response(200, snapshots[(c, parts[4])]) : HTTP.Response(404, "{}")
+            elseif req.method == "DELETE" && length(parts) == 4
+                delete!(snapshots, (c, String(parts[4]))); return ok(true)
+            elseif req.method == "POST" && length(parts) == 4 && parts[4] == "upload"
+                file = only(HTTP.parse_multipart_form(req))
+                points = JSON.parse(String(read(file.data)))
+                colls[c] = Dict{String,Any}(k => (p["vector"], p["payload"]) for (k, p) in points)
+                return ok(true)
+            end
+        end
+        if req.method == "GET" && length(parts) == 2 && parts[1] == "collections"
+            haskey(colls, parts[2]) || return HTTP.Response(404, "{}")
+            return ok(Dict("points_count" => length(colls[parts[2]])))
+        end
         if req.method == "GET" && parts == ["healthz"]
             HTTP.Response(200, "healthz check passed")
         elseif req.method == "GET" && parts == ["collections"]

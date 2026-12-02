@@ -12,7 +12,7 @@
 # cloned codebases, Kaimon's index and the vectors.
 
 "The data folder's own files and folders a snapshot's state holds, besides the database and the content."
-const BACKUP_STATE_ITEMS = ("records", "landscape.json", "dataset-profile.json", "local_key", "push_key")
+const BACKUP_STATE_ITEMS = ("records", "revisions", "landscape.json", "dataset-profile.json", "local_key", "push_key")
 
 "Of [`BACKUP_STATE_ITEMS`](@ref), the secrets: put back readable by their owner alone, as the config folder's files are."
 const BACKUP_SECRET_ITEMS = ("local_key", "push_key")
@@ -332,7 +332,7 @@ last noted (its times UTC), and the copies off this machine (see [`offsite_json`
 """
 backup_json(c::Config) = merge(Dict{String,Any}(string(k) => v isa String && occursin(r"^\d{4}-", v) ? v * "Z" : v for (k, v) in pairs(BACKUP_STATE[])),
                                Dict{String,Any}("enabled" => c.backup.enabled, "dir" => backup_dir(c), "every_hours" => c.backup.every_hours,
-                                                "offsite" => offsite_json(c)))
+                                                "offsite" => offsite_json(c), "vectors" => vectors_json(c)))
 
 """
     follow_backups(kb) -> Task
@@ -345,6 +345,7 @@ function follow_backups(kb::KB)
     return every!("Backing up the knowledge base"; seconds = 60) do
         c = kb.config
         c.backup.enabled && backup_due(c) && backup!(c)
+        c.backup.enabled && vectors_due(c) && vectors!(c)
     end
 end
 

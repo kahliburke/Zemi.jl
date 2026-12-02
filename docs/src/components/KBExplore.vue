@@ -7,7 +7,6 @@
 -->
 <script setup lang="ts">
 import KBTitle from './KBTitle.vue'
-import KBNeedsService from './KBNeedsService.vue'
 import KBIcon from './KBIcon.vue'
 import KBShare from './KBShare.vue'
 import KBExploreCard from './KBExploreCard.vue'
@@ -18,10 +17,10 @@ import KBExplorePanel from './KBExplorePanel.vue'
 import KBExploreTrail from './KBExploreTrail.vue'
 import { ref, shallowRef, triggerRef, computed, watch, nextTick } from 'vue'
 import { useData } from 'vitepress'
-import { can, getJSON, post, onLive } from './kbApi'
-import { exploreHref, kbPage } from './kbLinks'
+import { can, getJSON, post, onLive, mode, siteJSON } from './kbApi'
+import { exploreHref, kbPage, pageSlug } from './kbLinks'
 import { loadMarkdown, escapeText, type Render } from './kbMarkdown'
-import { BRAND, CLUSTER_COLOURS, DIMMED, KIND_COLOURS, LINK_COLOURS, NODE_KINDS, TRAIL, WHOSE, WHOSE_COLOURS, kindName, mix, own,
+import { BRAND, NEAREST, CLUSTER_COLOURS, DIMMED, KIND_COLOURS, LINK_COLOURS, NODE_KINDS, TRAIL, WHOSE, WHOSE_COLOURS, kindName, mix, own,
          provideSettings, useExploreSettings, whose, READING, SCALES, SIZES, ramp, ranks, reading,
          type Detail, type Graph, type LegendRow, type Linked, type Near, type Node, type Pair, type Step } from './kbExplore'
 import { cameraMover, type View } from './exploreCamera'
@@ -40,6 +39,21 @@ const fly = ref(false)
 watch(abstracts, v => { if (data.value && data.value.abstracts !== v) load() })
 
 const data = shallowRef<Graph | null>(null)
+// A static copy of the site, with no service: the map as the site was built with it, and each document's
+// card and nearest from its own file (see `write_explore_site!` in src/explore.jl). Mapping a subset,
+// search by meaning and judging pairs need the service.
+const offline = computed(() => mode.value === 'static')
+const docFiles = new Map<string, Promise<any>>()
+function docFile(id: string): Promise<any> {
+  let f = docFiles.get(id)
+  if (!f) {
+    f = siteJSON(`/kb-data/explore/docs/${pageSlug(id)}.json`).catch(e => { docFiles.delete(id); throw e })
+    docFiles.set(id, f)
+  }
+  return f
+}
+// A page as the site's files name it (`papers/2401-00001`), as an address; others (arXiv's) as they are.
+const sitePage = (page: string) => (!page || /^https?:/.test(page) ? page : kbPage(page))
 const selected = ref<Node | null>(null)
 // What the card says of the document selected, asked for once each (see /api/graph/node).
 const detail = ref<Detail | null>(null)
@@ -50,7 +64,7 @@ watch(selected, async n => {
   detail.value = details.get(n.id) ?? null
   if (detail.value) return
   try {
-    const d: Detail = await getJSON(`/api/graph/node?id=${encodeURIComponent(n.id)}`)
+    const d: Detail = offline.value ? await docFile(n.id) : await getJSON(`/api/graph/node?id=${encodeURIComponent(n.id)}`)
     details.set(n.id, d)
     if (selected.value?.id === n.id) detail.value = d
   } catch { /* the card stays as the map has it */ }
@@ -153,7 +167,8 @@ async function load() {
                                   ...(abstracts.value ? { abstracts: '1' } : {}),
                                   ...(subset.value ? { set: subset.value, n: String(setSize.value) } : {}) })
   try {
-    const g: Graph = await getJSON(`/api/graph?${q}`)
+    const g: Graph = offline.value ? await siteJSON(`/kb-data/explore/${abstracts.value ? 'all' : 'read'}.json`) : await getJSON(`/api/graph?${q}`)
+    if (offline.value) for (const n of g.nodes) n.page = sitePage(n.page)
     data.value = g
     building.value = g.job ? (g.set ? `Mapping ${g.set.count.toLocaleString()} documents…` : 'Updating the map…') : ''
     buildShare.value = null
@@ -200,7 +215,7 @@ function mapSet(spec: string, center = '') {
 const leaveSet = () => mapSet('', selected.value?.id ?? '')
 const mapDrift = () => mapSet('docs:' + driftTrail.value.map(t => t.node.id).join(','))
 function fromAddress() {
-  subset.value = new URLSearchParams(location.search).get('set') ?? ''
+  subset.value = offline.value ? '' : new URLSearchParams(location.search).get('set') ?? ''
   load()
 }
 // The projects whose libraries can be mapped, asked for once Show opens.
@@ -270,7 +285,9 @@ function askDeep(id: string): Promise<Near[]> {
   if (!asked) {
     const q = new URLSearchParams({ id, ...(g.abstracts ? { abstracts: '1' } : {}),
                                     ...(subset.value ? { set: subset.value, n: String(setSize.value) } : {}) })
-    asked = getJSON(`/api/graph/near?${q}`).then((got: [string, number][]) => {
+    const ask = offline.value ? docFile(id).then(d => d.near?.[g.abstracts ? 'all' : 'read'] ?? [])
+                              : getJSON(`/api/graph/near?${q}`)
+    asked = ask.then((got: [string, number][]) => {
       const linked = new Set((linksOf.value.get(id) ?? []).map(l => l.node.id))
       deepKept.set(id, got.length)
       const list = got.flatMap(([b, s]) => { const node = byId.value.get(b); return node ? [{ node, similarity: s, linked: linked.has(b) }] : [] })
@@ -283,9 +300,9 @@ function askDeep(id: string): Promise<Near[]> {
 }
 // A document's nearest drawn while part of a colour scale is shown: those of its deeper list within the part
 // (its ten nearest until the list comes).
-function nearInRange(id: string) {
+function nearInRange(id: string, k = NEAR_SHOWN) {
   if (!narrowed.value || !id) return []
-  return (deepOf.value.get(id) ?? nearOf.value.get(id) ?? []).filter(x => !ablated(x.node) && visibleNode(x.node)).slice(0, 8)
+  return (deepOf.value.get(id) ?? nearOf.value.get(id) ?? []).filter(x => !ablated(x.node) && visibleNode(x.node)).slice(0, k)
 }
 // How many of the selected document's deeper list are in the part shown, for its card.
 const inRangeNote = computed(() => {
@@ -465,7 +482,13 @@ const standing = computed(() => {
   return out
 })
 watch(settingsOpen, open => { if (open) loadProjects() }, { immediate: true })
+// A document's colour as drawn: as `baseShade` has it, set back by ⌥'s dimming (see `dim`) where that is
+// under way and the document is not in the neighbourhood looked at.
 function shade(n: Node) {
+  const c = baseShade(n)
+  return dim.set && dim.t > 0 && !dim.set.has(n.id) ? mix(isDark.value ? '#111116' : '#fafafa', c, 1 - DIM_DEPTH * dim.t) : c
+}
+function baseShade(n: Node) {
   if (ablated(n)) return isDark.value ? '#24242c' : '#e6e6ea'
   const c = colour(n)
   if (hits.value.size) return hits.value.has(n.id) ? c : isDark.value ? '#3a3a44' : '#d8d8de'
@@ -523,7 +546,7 @@ function easeLook() {
     if (drawnView === '3d') for (const { sprite, node } of sprites.values()) dressDisc(sprite, node)
     if (t < 1) { lookFrame = requestAnimationFrame(step); return }
     lookFrame = 0; lookFrom = null
-    if (drawnView === '2d') graph?.autoPauseRedraw(true)
+    if (drawnView === '2d' && !dimFrame) graph?.autoPauseRedraw(true)
     restyle()
   }
   lookFrame = requestAnimationFrame(step)
@@ -546,6 +569,7 @@ const packing = computed(() => {
 // documents keeps growing and the discs do not: a tight group comes apart (as `DISC_MOST` does in the space).
 const FLAT_MOST = 12
 let flatRel = 4
+let flatK = 1                                                         // the map's zoom
 // A plain disc no wider than leaves the typical document apart from its nearest (see `measureRoom`): the
 // same for every document, so that only Size by tells them apart.
 const ROOM_FILL = 0.45
@@ -554,6 +578,7 @@ const roomy = (r: number) => Math.min(r, ROOM_FILL * crowd)
 const flatRadius = (n: Node) => roomy(Math.sqrt(PLAIN) * packing.value * flatRel) * shownGrow(n)
 const flatVal = (n: Node) => (flatRadius(n) / flatRel) ** 2
 function fitFlatDiscs(k: number) {
+  flatK = k
   const typical = Math.sqrt(1.4) * packing.value * 4                  // a document's radius at nodeRelSize 4
   const rel = 4 * Math.min(1, FLAT_MOST / 2 / (typical * k))
   if (Math.abs(rel - flatRel) < 1e-3 || !graph) return
@@ -577,10 +602,13 @@ function graphData() {
     return o
   })
   const ids = new Set(nodes.map(n => n.id))
-  const links: GLink[] = []
+  // A node with no place by meaning stands by what it links to, whether or not those links are drawn.
+  const links: GLink[] = [], placing: GLink[] = []
   for (const [i, j, kind] of g.links) {
     const a = g.nodes[i].id, b = g.nodes[j].id
-    if (ids.has(a) && ids.has(b) && shownLinks.value.includes(kind)) links.push({ source: a, target: b, kind })
+    if (!ids.has(a) || !ids.has(b)) continue
+    placing.push({ source: a, target: b, kind })
+    if (shownLinks.value.includes(kind) || kindFade.has(kind)) links.push({ source: a, target: b, kind })
   }
   for (const [i, j, s, linked] of g.similar) {
     const a = g.nodes[i].id, b = g.nodes[j].id
@@ -588,13 +616,20 @@ function graphData() {
     if (showUnlinked.value && !linked && s >= threshold.value && ids.has(a) && ids.has(b))
       links.push({ source: a, target: b, kind: 'similar', similarity: s })
   }
-  placeTheRest(nodes, links, deep)
+  placeTheRest(nodes, placing, deep)
   crowd = measureRoom(nodes, deep)
   return { nodes, links }
 }
 
 
+// A link's colour as drawn: faint where ⌥'s dimming is under way and it is not the document looked at's.
 function linkColour(l: GLink) {
+  let c = baseLinkColour(l)
+  const shown = kindFade.get(l.kind)
+  if (shown !== undefined) c = fadeAlpha(c, shown)
+  return dim.set && dim.t > 0 && !touches(l, dim.of) ? fadeAlpha(c, 1 - 0.85 * dim.t) : c
+}
+function baseLinkColour(l: GLink) {
   if (narrowed.value && (ablated(byId.value.get(endId(l.source))) || ablated(byId.value.get(endId(l.target)))))
     return isDark.value ? 'rgba(200,200,255,0.06)' : 'rgba(60,60,140,0.06)'
   if (l.kind === 'similar') return isDark.value ? 'rgba(200,200,255,0.45)' : 'rgba(60,60,140,0.4)'
@@ -602,8 +637,76 @@ function linkColour(l: GLink) {
   if (peek.value && touches(l, peek.value.id)) return c + 'ff'
   return selected.value && !touches(l, selected.value.id) ? c + '40' : c + 'b0'
 }
+// A colour (`#rrggbb`, `#rrggbbaa` or `rgba(…)`) with its opacity scaled by `k`.
+function fadeAlpha(c: string, k: number) {
+  k = Math.min(1, Math.max(0, k))             // a colour a canvas takes: one it doesn't, it ignores, keeping the last
+  const m = c.match(/^rgba\((.*),\s*([\d.]+)\)$/)
+  if (m) return `rgba(${m[1]},${(+m[2] * k).toFixed(3)})`
+  const a = /^#[0-9a-f]{8}$/i.test(c) ? parseInt(c.slice(7), 16) : /^#[0-9a-f]{6}$/i.test(c) ? 255 : null
+  return a === null ? c : c.slice(0, 7) + Math.round(a * k).toString(16).padStart(2, '0')
+}
+
+// ⌥'s dimming of all but the neighbourhood looked at (`peeked`), eased: in as a document is looked at,
+// held a moment after ⌥ is let go, then out. `t` runs 0 to 1; `set` and `of` stay through the fade out.
+const DIM_DEPTH = 0.78, DIM_IN_MS = 250, DIM_HOLD_MS = 700, DIM_OUT_MS = 500
+const dim = { set: null as Set<string> | null, of: '', t: 0 }
+let dimFrame = 0, dimHold: ReturnType<typeof setTimeout> | undefined
+function dimTo(target: number, ms: number, done?: () => void) {
+  cancelAnimationFrame(dimFrame)
+  const start = performance.now(), from = dim.t
+  if (drawnView === '2d') graph?.autoPauseRedraw(false)
+  const step = (now: number) => {
+    const k = Math.min(1, (now - start) / ms), e = k < 0.5 ? 2 * k * k : 1 - (-2 * k + 2) ** 2 / 2
+    dim.t = from + (target - from) * e
+    if (graph) {
+      graph.linkColor(linkColour)
+      if (drawnView === '3d') for (const { sprite, node } of sprites.values()) sprite.material.color.set(shownColour(node))
+    }
+    if (k < 1) { dimFrame = requestAnimationFrame(step); return }
+    dimFrame = 0
+    if (drawnView === '2d' && !lookFrame) graph?.autoPauseRedraw(true)
+    done?.()
+  }
+  dimFrame = requestAnimationFrame(step)
+}
+// A kind of link switched on fades in, and one switched off fades out before it leaves the data, on the map.
+// `kindFade` holds each kind fading and how far it is shown, 0 to 1. The space's links share one opacity,
+// so there they come and go at once.
+const LINK_FADE_MS = 280
+const kindFade = new Map<string, number>()
+let fadeFrame = 0
+function fadeKinds(on: string[], off: string[]) {
+  if (drawnView !== '2d') { kindFade.clear(); refresh(); return }
+  for (const k of on) kindFade.set(k, kindFade.get(k) ?? 0)
+  for (const k of off) kindFade.set(k, kindFade.get(k) ?? 1)
+  refresh()
+  cancelAnimationFrame(fadeFrame)
+  graph?.autoPauseRedraw(false)
+  let last = performance.now()
+  const step = (now: number) => {
+    // A frame's time is when it began, which can be before the fade did.
+    const d = Math.max(0, now - last) / LINK_FADE_MS
+    last = Math.max(last, now)
+    let gone = false
+    for (const [k, t] of kindFade) {
+      const to = shownLinks.value.includes(k) ? 1 : 0
+      const next = to > t ? Math.min(1, t + d) : Math.max(0, t - d)
+      if (next === to) { kindFade.delete(k); gone ||= to === 0 } else kindFade.set(k, next)
+    }
+    graph?.linkColor(linkColour)
+    if (kindFade.size) { fadeFrame = requestAnimationFrame(step); return }
+    fadeFrame = 0
+    if (gone) refresh()
+    if (!lookFrame && !dimFrame) graph?.autoPauseRedraw(true)
+  }
+  fadeFrame = requestAnimationFrame(step)
+}
 // On the map, a peeked document's links twice as wide as the rest.
 const linkWidth2d = (l: GLink) => (l.kind === 'similar' ? 0.8 : 1.2) * (peek.value && touches(l, peek.value.id) ? 2 : 1)
+// An arrowhead `ARROW_PX` long on screen at any zoom (its length is in the map's units, so divided by the zoom).
+const ARROW_PX = 9
+const directed = (l: GLink) => l.kind === 'cites' || l.kind === 'refers'
+const arrowLength = (l: GLink) => (directed(l) ? ARROW_PX / flatK : 0)
 const endId = (e: any) => (typeof e === 'object' ? e.id : e) as string
 const touches = (l: any, id: string) => endId(l.source) === id || endId(l.target) === id
 
@@ -635,7 +738,7 @@ async function draw() {
       .linkColor(linkColour)
       .linkWidth(linkWidth2d)
       .linkLineDash((l: GLink) => (l.kind === 'similar' ? [2, 3] : null))
-      .linkDirectionalArrowLength((l: GLink) => (l.kind === 'cites' || l.kind === 'refers' ? 3 : 0))
+      .linkDirectionalArrowLength(arrowLength)
       .linkDirectionalArrowRelPos(1)
       .enablePointerInteraction(true)                                            // hover and the cursor; clicks are the page's (see `released`)
       .enableNodeDrag(false)                                                     // placed by meaning, not by hand
@@ -699,14 +802,19 @@ async function draw() {
         return sprite
       })
       .linkColor(linkColour).linkOpacity(0.55)
-      // Plain lines, a pixel wide however near: tubes and arrowheads have a size in the space and swell up
-      // close. Which way a link goes is in the card.
+      // Plain lines, a pixel wide however near: tubes have a size in the space and swell up close. The
+      // arrowheads are a unit long, fitted to the screen each frame (see `fitArrows3d`).
       .linkWidth(0)
+      .linkDirectionalArrowLength((l: GLink) => (directed(l) ? 1 : 0))
+      // At the end the library puts them too, for a frame `fitArrows3d` does not place one (its disc not made yet).
+      .linkDirectionalArrowRelPos(1)
+      .linkDirectionalArrowResolution(6)
       .onNodeHover(hovered)                                                      // clicks are the page's (see `released`)
       .enableNodeDrag(false)
       .cooldownTicks(1)
     graph.d3Force('charge')?.strength(-10)
     graph.d3Force('link')?.strength((l: GLink) => (l.kind === 'similar' ? (l.similarity ?? 0) * 0.3 : 0.1))
+    graph.scene().onBeforeRender = (renderer: any, _scene: any, camera: any) => fitArrows3d(renderer, camera)
     const fog = (await import('three')).FogExp2
     // A little depth: a tenth faded across the space as first framed, a quarter beyond it.
     graph.scene().fog = new fog(isDark.value ? 0x111116 : 0xfafafa, 0.00035)
@@ -758,7 +866,7 @@ function drawNearest2d(ctx: CanvasRenderingContext2D, scale: number) {
   ctx.save()
   ctx.lineCap = 'round'
   for (const { from, to, t } of lines) {
-    ctx.strokeStyle = BRAND + Math.round((0.12 + 0.8 * t) * 255).toString(16).padStart(2, '0')
+    ctx.strokeStyle = NEAREST[isDark.value ? 'dark' : 'light'] + Math.round((0.35 + 0.65 * t) * 255).toString(16).padStart(2, '0')
     ctx.lineWidth = (0.5 + 3 * t) / scale
     ctx.beginPath(); ctx.moveTo(from.x, from.y); ctx.lineTo(to.x, to.y); ctx.stroke()
   }
@@ -800,6 +908,30 @@ function fitDisc(sprite: any, n: GNode, renderer: any, camera: any) {
   const most = DISC_MOST * sprite.userData.g * pixelSize(camera.position.distanceTo(sprite.position), renderer, camera)
   const k = Math.min(sprite.userData.d, most)
   if (sprite.scale.x !== k) { sprite.scale.set(k, k, 1); sprite.updateMatrixWorld() }
+}
+// In the space, each arrowhead `ARROW_PX_3D` long on screen with its tip at the rim of the disc it points to,
+// whatever the distance: placed before each frame, over where the library puts it.
+const ARROW_PX_3D = 11
+let arrowDir: any = null, arrowTip: any = null
+function fitArrows3d(renderer: any, camera: any) {
+  if (!graph || !three) return
+  arrowDir ??= new three.Vector3(); arrowTip ??= new three.Vector3()
+  for (const l of graph.graphData().links as any[]) {
+    const cone = l.__arrowObj, a = l.source, b = l.target
+    const drawn = cone && sprites.get(b?.id), disc = drawn?.sprite
+    if (!disc) continue
+    fitDisc(disc, drawn.node, renderer, camera)              // before the frame: as dressed, it is not the size drawn
+    arrowDir.set(b.x - a.x, b.y - a.y, b.z - a.z)
+    const len = arrowDir.length()
+    if (!len) continue
+    arrowDir.divideScalar(len)
+    arrowTip.copy(disc.position).addScaledVector(arrowDir, -disc.scale.x / 2)
+    const k = ARROW_PX_3D * pixelSize(camera.position.distanceTo(arrowTip), renderer, camera)
+    cone.position.copy(arrowTip).addScaledVector(arrowDir, -k)
+    cone.scale.setScalar(k)
+    cone.lookAt(arrowTip.addScaledVector(arrowDir, len))
+    cone.updateMatrixWorld()                                 // the renderer has updated the scene's already
+  }
 }
 // How much of a disc in front of the selected one is left: enough to see it is there.
 const FADED = 0.45
@@ -977,9 +1109,12 @@ function showRing3d() {
     map.colorSpace = three.SRGBColorSpace
     ring3d = new three.Sprite(new three.SpriteMaterial({ map, color: BRAND, transparent: true, opacity: 0.75, depthTest: false, depthWrite: false }))
     ring3d.renderOrder = 998
-    ring3d.onBeforeRender = () => {
+    ring3d.onBeforeRender = (renderer: any, _scene: any, camera: any) => {
       const f = lit.value && sprites.get(lit.value.id)
       if (!f) return
+      // The selected disc is drawn after the ring, so it is fitted to the screen here first: its size as
+      // last dressed is not the one drawn, and the ring would take it for a frame.
+      fitDisc(f.sprite, f.node, renderer, camera)
       const k = f.sprite.scale.x * 1.8
       ring3d.position.copy(f.sprite.position)
       ring3d.scale.set(k, k, 1)
@@ -1006,9 +1141,9 @@ function showNearest3d() {
   const SpriteText = spriteText
   const group = new three.Group()
   const pos: number[] = [], col: number[] = []
-  const brand = new three.Color(BRAND), bg = new three.Color(isDark.value ? 0x111116 : 0xfafafa)
+  const brand = new three.Color(NEAREST[isDark.value ? 'dark' : 'light']), bg = new three.Color(isDark.value ? 0x111116 : 0xfafafa)
   for (const { from, to, t } of lines) {
-    const c = bg.clone().lerp(brand, 0.15 + 0.85 * t)
+    const c = bg.clone().lerp(brand, 0.4 + 0.6 * t)
     pos.push(from.x, from.y, from.z, to.x, to.y, to.z)
     col.push(c.r, c.g, c.b, c.r, c.g, c.b)
     const label = new SpriteText(`${Math.round(lines.find(l => l.to === to)!.similarity * 100)}%`, 4,
@@ -1110,15 +1245,42 @@ function outOfView(nodes: GNode[]) {
 }
 // What is shown changing leaves the view where it is: only the data is given again, once a change settles.
 let refreshTimer: ReturnType<typeof setTimeout> | undefined
-watch([shownLinks, shownKinds, threshold, showUnlinked], () => {
+watch([shownKinds, threshold, showUnlinked], () => {
   clearTimeout(refreshTimer)
   refreshTimer = setTimeout(refresh, 120)
+}, { deep: true })
+let wasShown = [...shownLinks.value]
+watch(shownLinks, now => {
+  const on = now.filter(k => !wasShown.includes(k)), off = wasShown.filter(k => !now.includes(k))
+  wasShown = [...now]
+  if (graph) fadeKinds(on, off)
 }, { deep: true })
 function refresh() {
   if (!graph) return
   // From an empty map, drawn afresh, which frames what is now shown.
   if (!graph.graphData().nodes.length) return draw()
-  const { nodes, links } = graphData()
+  const fresh = graphData()
+  // The nodes and links drawn already are given again as the same objects, so the library keeps what it
+  // made for them: where each is drawn, and in the space its disc, line and arrowhead (and the rings on a
+  // disc). New ones it would draw nowhere, or where it puts them, until its next step.
+  const old = graph.graphData() as { nodes: GNode[]; links: any[] }
+  const was = new Map(old.nodes.map(n => [n.id, n]))
+  // `x`, `y` and `z` are where the library draws a node: a fresh copy's `x` is its place on the server's map.
+  const nodes = fresh.nodes.map(n => {
+    const o = was.get(n.id)
+    if (!o) { n.x = n.fx; n.y = n.fy; n.z = n.fz; return n }       // a new one starts at its fixed place
+    const { x: _x, y: _y, z: _z, ...rest } = n
+    return Object.assign(o, rest)
+  })
+  const at = new Map(nodes.map(n => [n.id, n]))
+  const end = (e: any) => (typeof e === 'object' ? e.id : e) as string
+  const drawn = new Map(old.links.map(l => [`${end(l.source)}|${end(l.target)}|${l.kind}`, l]))
+  const links = fresh.links.map((l: any) => drawn.get(`${l.source}|${l.target}|${l.kind}`) ??
+                                           { ...l, source: at.get(l.source) ?? l.source, target: at.get(l.target) ?? l.target })
+  // A link no longer shown goes at once: the space's library takes its line and arrowhead away only on its
+  // next step, and nothing places the arrowhead meanwhile.
+  const kept = new Set(links)
+  for (const l of old.links) if (!kept.has(l)) for (const o of [l.__lineObj, l.__arrowObj]) if (o) o.visible = false
   if (view.value === '2d') centres = clusterCentres(nodes, clusterName)
   graph.graphData({ nodes, links })
   restyle()
@@ -1166,7 +1328,7 @@ onLive(() => {
   if (bar.value) watcher.observe(bar.value)
   measure()
   return () => watcher.disconnect()
-})
+}, true)
 onLive(() => {
   const hold = () => camera.stop()
   // Taking hold of the view stops a move under way: heard before the graph's own zoom, which keeps the
@@ -1183,10 +1345,43 @@ onLive(() => {
     box.value?.removeEventListener('pointerdown', pressed); box.value?.removeEventListener('pointerup', released)
     camera.stop()
   }
-})
+}, true)
+// For scripted tours and browser tests, read only: where a document is on screen (and whether it is in
+// the part the card and panel leave open), its nearest by meaning, and whether the map has settled.
+function screenOf(id: string) {
+  if (!graph || !box.value || !frame.value) return null
+  const r = box.value.getBoundingClientRect(), f = frame.value.getBoundingClientRect(), open = uncovered()
+  let x: number, y: number
+  if (drawnView === '3d') {
+    const s = sprites.get(id)
+    if (!s) return null
+    const p = s.sprite.position.clone().project(graph.camera())
+    if (p.z > 1) return null
+    x = r.left + (p.x + 1) / 2 * r.width; y = r.top + (1 - p.y) / 2 * r.height
+  } else {
+    const n = (graph.graphData().nodes as GNode[]).find(n => n.id === id && n.x !== undefined)
+    if (!n) return null
+    const s = graph.graph2ScreenCoords(n.x, n.y)
+    x = r.left + s.x; y = r.top + s.y
+  }
+  const inOpen = x - f.left > open.left && x - f.left < open.right && y - f.top > open.top && y - f.top < open.bottom
+  return { x, y, open: inOpen }
+}
+onLive(() => {
+  const w = window as any
+  w.__kbExplore = {
+    screenOf,
+    nearest: (id: string, k = 8) => (nearOf.value.get(id) ?? []).filter(x => visibleNode(x.node)).slice(0, k).map(x => x.node.id),
+    ids: () => (graph?.graphData().nodes ?? []).filter((n: GNode) => n.x !== undefined).map((n: GNode) => n.id),
+    node: (id: string) => { const n = byId.value.get(id); return n && { id: n.id, title: n.title, kind: n.kind, links: n.links, cluster: n.cluster } },
+    settled: () => !!graph && !morphing && !lookFrame && !!data.value,
+    view: () => drawnView,
+  }
+  return () => { delete w.__kbExplore }
+}, true)
 onLive(() => {
   document.documentElement.classList.add('kbx-takeover')
-  subset.value = new URLSearchParams(location.search).get('set') ?? ''
+  subset.value = offline.value ? '' : new URLSearchParams(location.search).get('set') ?? ''
   load()
   addEventListener('popstate', fromAddress)
   addEventListener('resize', resize)
@@ -1204,7 +1399,7 @@ onLive(() => {
     document.removeEventListener('fullscreenchange', onFullScreen)
     clearTimeout(jobTimer); stopDrift(); graph?._destructor?.()
   }
-})
+}, true)
 
 // ── Travelling ─────────────────────────────────────────────────────────────────────────────────────
 
@@ -1216,11 +1411,15 @@ function clicked(n: GNode, e?: MouseEvent) {
   if (lastClick.id === n.id && now - lastClick.at < 350) { open(n); return }
   lastClick = { id: n.id, at: now }
   const doc = byId.value.get(n.id) ?? n
-  // With ⌥: chosen where it is, its card shown and the view left as it is.
+  // With ⌥: chosen where it is, at the zoom the view has; moved across only if its card, once shown,
+  // would cover it.
   if (e?.altKey) {
     if (selected.value && selected.value.id !== doc.id) trail.push(selected.value)
     stopDrift()
     selected.value = doc
+    nextTick(() => requestAnimationFrame(() => {
+      if (selected.value?.id === doc.id && screenOf(doc.id)?.open === false) go(doc, false, false)
+    }))
     return
   }
   go(doc)
@@ -1309,10 +1508,11 @@ function go(n: Node, remember = true, zoomIn = true) {
   const [x, y, z] = spot(g)
   if (drawnView === '2d') camera.to([x, y, Math.log(zoomIn ? Math.max(graph.zoom(), 3) : graph.zoom())], moveMs(900))
   else {
-    // From the side the view is turned to now, at the distance it is (not farther than a document's
-    // neighbourhood needs): the view slides across and turns about the document, without swinging round.
+    // From the side the view is turned to now, at the distance it is (going in, not farther than a
+    // document's neighbourhood needs): the view slides across and turns about the document, without
+    // swinging round.
     const v = readView()!, back = [v[0] - v[3], v[1] - v[4], v[2] - v[5]]
-    const away = Math.hypot(...back) || 1, d = Math.min(Math.max(away, 60), 140)
+    const away = Math.hypot(...back) || 1, d = zoomIn ? Math.min(Math.max(away, 60), 140) : away
     camera.to([x + back[0] / away * d, y + back[1] / away * d, z + back[2] / away * d, x, y, z], moveMs(1400))
   }
 }
@@ -1323,19 +1523,21 @@ function settle(was: View | null, same = false) {
   drawnView = view.value
   if (was) applyView(was)
   if (same) { keepSelected(false); return }
-  setTimeout(() => keepSelected() || frameAll(900), was ? 0 : 300)
+  // A view drawn afresh has no zoom of its own yet: the selected document is gone to close in, as when
+  // the page opens on it.
+  setTimeout(() => keepSelected(true, !was) || frameAll(900), was ? 0 : 300)
 }
 // After the map is drawn again (another view, layout or theme), the selected document stays selected and
-// in view; false when there is none on this map to keep.
-function keepSelected(move = true) {
+// in view (`zoomIn`: closer, see `go`); false when there is none on this map to keep.
+function keepSelected(move = true, zoomIn = false) {
   const n = selected.value && byId.value.get(selected.value.id)
   if (!n || !graph?.graphData().nodes.some((x: GNode) => x.id === n.id && placed(x))) return false
   selected.value = n
-  if (move) go(n, false, false)
+  if (move) go(n, false, zoomIn)
   restyle()
   return true
 }
-const open = (n: Node) => window.open(n.page, '_blank', 'noopener')
+const open = (n: Node) => { if (n.page) window.open(n.page, '_blank', 'noopener') }
 
 // Searching: Zemi's search, its hits lit where they lie; Enter goes to the best, Tab to the next.
 const query = ref('')
@@ -1347,7 +1549,7 @@ watch(query, q => {
   if (!q.trim()) { hits.value = new Map(); order.value = []; return }
   searchTimer = setTimeout(async () => {
     try {
-      const got = await getJSON(`/api/search?q=${encodeURIComponent(q)}&limit=25`)
+      const got = offline.value ? titleSearch(q) : await getJSON(`/api/search?q=${encodeURIComponent(q)}&limit=25`)
       const found = (got.hits ?? []).filter((h: any) => byId.value.has(h.id))
       const top = found[0]?.score || 1
       hits.value = new Map(found.map((h: any) => [h.id, Math.max(0.25, h.score / top)]))
@@ -1361,6 +1563,17 @@ watch(query, q => {
     } catch { /* left as it was */ }
   }, 350)
 })
+// On a static copy, the documents whose titles have the most of the search's words, as Zemi's search answers.
+function titleSearch(q: string) {
+  const words = q.toLowerCase().split(/\W+/).filter(w => w.length > 1)
+  if (!words.length) return { hits: [] }
+  const hits = (data.value?.nodes ?? []).flatMap(n => {
+    const t = n.title.toLowerCase()
+    const score = words.filter(w => t.includes(w)).length / words.length
+    return score > 0 ? [{ id: n.id, score }] : []
+  })
+  return { hits: hits.sort((a, b) => b.score - a.score).slice(0, 25) }
+}
 // A search's best matches, listed while none is selected.
 const topHits = computed(() => order.value.slice(0, 8).map(id => ({ node: byId.value.get(id)!, strength: hits.value.get(id) ?? 0 }))
                                           .filter(h => h.node))
@@ -1422,7 +1635,7 @@ function drift() {
   drifting.value = true
   seen.clear(); seen.add(start.id)
   driftTrail.value = [{ node: start }]
-  go(start)
+  go(start, true, false)
   driftTimer = setInterval(driftStep, driftEvery.value * 1000)
 }
 async function driftStep() {
@@ -1435,7 +1648,7 @@ async function driftStep() {
   if (!nextOne) { stopDrift(); return }
   seen.add(nextOne.node.id)
   driftTrail.value.push({ node: nextOne.node, similarity: nextOne.similarity })
-  go(nextOne.node)
+  go(nextOne.node, true, false)              // at the zoom it is: zoomed out, the trail is seen growing
 }
 // How long a drift stays at each document, in seconds (a setting); changed while drifting, from the next step.
 watch(driftEvery, v => {
@@ -1476,7 +1689,8 @@ async function copyView(n: Node) {
 }
 async function copyCitation(n: Node) {
   try {
-    const c = await getJSON(`/api/cite/${encodeURIComponent(n.id)}`)
+    const c = offline.value ? await docFile(n.id) : await getJSON(`/api/cite/${encodeURIComponent(n.id)}`)
+    if (!c.cite) throw new Error('no citation for it')
     await navigator.clipboard.writeText(c.cite)
     said.value = `Copied ${c.cite}`
   } catch (e: any) { said.value = `Not copied: ${e.message ?? e}` }
@@ -1508,7 +1722,7 @@ const pairKey = (p: Pair) => `${p.a.id},${p.b.id}`
 let sharedTimer: ReturnType<typeof setTimeout> | undefined
 watch([pairs, showPairs], () => {
   clearTimeout(sharedTimer)
-  if (!showPairs.value) return
+  if (!showPairs.value || offline.value) return
   const todo = pairs.value.filter(p => !shared.value.has(pairKey(p)))
   if (!todo.length) return
   sharedTimer = setTimeout(async () => {
@@ -1523,12 +1737,28 @@ watch([pairs, showPairs], () => {
 function goPair(p: Pair) { go(p.a); setTimeout(() => { selected.value = p.a }, 50) }
 const nearSelected = computed(() => (nearOf.value.get(selected.value?.id ?? '') ?? []).slice(0, 8))
 // The lit document's nearest in meaning drawn on the map: those within the part of the colour scale shown.
-const nearLit = computed(() => narrowed.value ? nearInRange(lit.value?.id ?? '') : (nearOf.value.get(lit.value?.id ?? '') ?? []).slice(0, 8))
+// How many of a document's nearest are drawn from it: more for one looked at with ⌥, whose neighbourhood
+// is all that is lit.
+const NEAR_SHOWN = 8, NEAR_PEEKED = 15
+const nearLit = computed(() => {
+  const k = peek.value ? NEAR_PEEKED : NEAR_SHOWN
+  return narrowed.value ? nearInRange(lit.value?.id ?? '', k) : (nearOf.value.get(lit.value?.id ?? '') ?? []).slice(0, k)
+})
+// A document looked at with ⌥, with its links and the nearest drawn from it: the rest are dimmed.
+const peeked = computed(() => !peek.value ? null :
+  new Set([peek.value.id, ...nearLit.value.map(x => x.node.id), ...(linksOf.value.get(peek.value.id) ?? []).map(x => x.node.id)]))
+// Dimmed as it comes, and back a moment after (see `dim`).
+watch(() => peeked.value, set => {
+  clearTimeout(dimHold)
+  if (set) { dim.set = set; dim.of = peek.value!.id; dimTo(1, DIM_IN_MS) }
+  else if (dim.set) dimHold = setTimeout(() => dimTo(0, DIM_OUT_MS, () => { dim.set = null; restyle() }), DIM_HOLD_MS)
+})
 const linkedSelected = computed(() => linksOf.value.get(selected.value?.id ?? '') ?? [])
 </script>
 
 <template>
-  <KBNeedsService>
+  <p v-if="mode === 'checking'" class="kb-dim">Connecting…</p>
+  <template v-else>
     <div ref="frame" class="kbx" :class="{ dark: isDark, full }" :style="{ '--kbx-top': barBottom + 'px' }">
       <div ref="box" class="kbx-canvas"></div>
       <div ref="titleEl" class="kbx-callout" aria-hidden="true"><KBTitle v-if="selected" :text="selected.title" /></div>
@@ -1552,7 +1782,7 @@ const linkedSelected = computed(() => linksOf.value.get(selected.value?.id ?? ''
       <div ref="bar" class="kbx-bar">
         <KBExploreCrumbs v-if="subset" v-model:size="setSize" :set="data?.set" @leave="leaveSet" @map="mapSet" @resize="load()" />
         <input v-model="query" type="search" class="kb-field kbx-search" placeholder="Search the map… (Enter to go, Tab for the next)" />
-        <button v-if="query.trim() && order.length" class="kbx-btn" title="Lay out the documents this search finds as a map of their own"
+        <button v-if="query.trim() && order.length && !offline" class="kbx-btn" title="Lay out the documents this search finds as a map of their own"
                 @click="mapSet('q:' + query.trim())">Map these</button>
         <div class="kbx-seg" role="group" aria-label="View">
           <button :class="{ on: view === '2d' }" @click="view = '2d'">Map</button>
@@ -1582,7 +1812,7 @@ const linkedSelected = computed(() => linksOf.value.get(selected.value?.id ?? ''
       <KBExplorePanel v-if="panelOpen" :legend="legend" :lit-row="litRow" :subset="subset" :projects="projectList" :flying="fly"
                       :least="data?.least ?? 0" :scale-at="scaleAt" :here-row="selected ? legendKey(selected) : null"
                       :layouts="{ umap: !!data?.nodes.some(n => n.ux), pacmap: !!data?.nodes.some(n => n.px) }"
-                      @go-to-row="goToRow" @map="mapSet" />
+                      :can-map="!offline" @go-to-row="goToRow" @map="mapSet" />
 
       <div v-if="building" class="kbx-building" role="status">
         <div class="kbx-building-card">
@@ -1601,14 +1831,14 @@ const linkedSelected = computed(() => linksOf.value.get(selected.value?.id ?? ''
 
 
       <KBExploreHits v-if="!selected && query.trim() && topHits.length" :query="query.trim()" :hits="topHits" :total="order.length"
-                     :can-map="!subset" @go="go" @map="mapSet('q:' + query.trim())" />
-      <KBExploreTrail v-if="driftTrail.length > 1" :steps="driftTrail" :here="selected?.id" :can-map="!subset.startsWith('docs:')"
+                     :can-map="!subset && !offline" @go="go" @map="mapSet('q:' + query.trim())" />
+      <KBExploreTrail v-if="driftTrail.length > 1" :steps="driftTrail" :here="selected?.id" :can-map="!subset.startsWith('docs:') && !offline"
                       @clear="driftTrail = []" @go="go" @copy="copyTrail" @map="mapDrift" />
 
       <KBExplorePairs v-if="showPairs" :pairs="pairs" :shared="shared" :has-selection="!!selected" :own-floor="OWN_FLOOR"
                       @close="showPairs = false" @go="go" @go-pair="goPair" @judge="judge" @evidence="addEvidence" @cite="copyCitation" />
     </div>
-  </KBNeedsService>
+  </template>
 </template>
 
 <style src="./kbExplore.css"></style>

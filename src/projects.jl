@@ -114,6 +114,7 @@ function delete_project!(kb::KB, key::AbstractString)
         prune_task_search!(kb)
     end
     tasks_changed!()
+    access_changed!(kb)
     return n
 end
 

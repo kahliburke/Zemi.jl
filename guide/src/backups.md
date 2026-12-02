@@ -14,13 +14,12 @@ they hold, how to set them up, how to watch and check them, and how to restore f
 | The content folder (the group's pages, notebooks, assets) and the records' documents | yes | yes |
 | Uploads, PDFs, figures and media | yes (`files`) | yes (`files`) |
 | Paths `[backup] include` names (a web server's config, say) | yes | yes |
-| The vectors search uses (Qdrant) | no | no |
+| The vectors search uses (Qdrant) | a daily snapshot of their own, kept here | no: made again from the database |
 | The built site, cloned codebases, Kaimon's code index | no: rebuilt | no: rebuilt |
 
-The vectors are left out. After a restore onto a machine that still has the knowledge base's
-Qdrant collections, search works at once. Onto a new machine, the vectors have to be made again
-from the database's texts. That is not yet automatic; until it is, a restore on a new machine needs
-its embeddings redone before search returns anything.
+The vectors live in Qdrant, outside the data folder. They get [snapshots of their
+own](#Vectors), kept on this machine; after losing it, they are made again from the database's
+texts.
 
 ## Snapshots on this machine
 
@@ -59,6 +58,34 @@ zemi backup --keep before-upgrade  # one now, kept until deleted
 ```
 
 The Status page shows the last snapshot and the backups' size, with **Back up now**.
+
+## Vectors
+
+Once a day, Qdrant snapshots each of the knowledge base's collections, one per layer, into `vectors/`
+in the backups folder, compressed. Only the latest few are kept, and a snapshot is skipped, with a
+warning on the Status page, when it would leave less than `min_free_gb` free. They stay on this
+machine: a copy off it holds no vectors.
+
+```toml
+[backup]
+vectors_keep = 2               # 0: none
+vectors_every_hours = 24
+```
+
+Qdrant's snapshots are mostly room set aside for growth, so they compress well: a knowledge base of
+a few thousand papers and some 30,000 vectors of 2,560 dimensions takes about 500 MB.
+
+```sh
+zemi backup --vectors              # one now
+zemi backups --vectors             # those kept, with each layer's points
+zemi restore --vectors             # put the latest back into Qdrant, each layer's points counted
+zemi reembed                       # make again the vectors Qdrant lacks, from the database's texts
+```
+
+`zemi reembed` is for when there is no snapshot, after losing the machine. It embeds each
+document's passages, sections and summaries again, without reading or summarizing anything again,
+so it costs the embedding model's time only. Run it after restoring onto a new machine, and search
+works again once it ends.
 
 ## Copies off this machine
 
@@ -218,7 +245,7 @@ each file against its hash, and then restored as a snapshot is.
    ```
    `--config` brings back the whole config folder, the key file and the credentials included, so
    the service sends its daily copies again once it starts.
-4. Start the service. Search needs its vectors made again (see [What a backup
-   holds](#What-a-backup-holds)).
+4. Start the service, and make the vectors again: `zemi reembed`. Until it ends, search by meaning
+   finds nothing; everything else works.
 
 Moving a knowledge base to another machine works the same way.

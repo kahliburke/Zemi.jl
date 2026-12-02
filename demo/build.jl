@@ -22,6 +22,9 @@ ENV["ZEMI_SITE_NOTICE"] = "A static copy of the demo knowledge base: projects, f
     "<a href=\"$(base)work\">Projects and findings</a>"
 work = joinpath(DEMO_CACHE, "build")
 kb = demo_kb(work; store)
+# The explore page's map, which the static copy draws from the site's files. Made from the vectors in Qdrant.
+K.can_map(kb) || @warn "Qdrant does not answer: the demo's explore page will have no map"
+K.explore!(kb; progress = msg -> @info msg)
 site = joinpath(work, "site")
 rm(site; recursive = true, force = true)
 K.default_site_build(site, joinpath(work, "site.log"))

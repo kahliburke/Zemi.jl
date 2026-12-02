@@ -97,6 +97,14 @@ function respond_service(kb::KB, req::HTTP.Request; shared::Bool)
             locked
         elseif !shared && oauth
             oauth_response(kb, sh, req, parts, params; owner = true)
+        elseif shared && parts == [".zemi", "tls"]
+            hosted_tls_response(kb, params)
+        elseif shared && !isempty(parts) && parts[1] == ".zemi" && hosted_project(kb, req) !== nothing
+            hosted_response(kb, req, parts, params)
+        elseif shared && parts == ["hosted", "enter"]
+            hosted_enter_response(kb, req, params)
+        elseif shared && parts == ["hosted", "ready"]
+            hosted_ready_response(kb, req, params)
         elseif shared && !isempty(parts) && parts[1] == "auth"
             auth_response(kb, sh, req, parts, params)
         elseif shared && !isempty(parts) && parts[1] == "mcp"
@@ -210,10 +218,10 @@ function serve_shared(; kb::KB = kb(), build = default_site_build, host::Abstrac
         watch_site!(c; build)
     end
     @info "Shared knowledge base at $(c.shared.base_url) (listening on $host:$(c.shared.port))"
-    server = HTTP.serve!(host, c.shared.port) do req
+    server = HTTP.listen!(service_handler(kb, function (req)
         revise_code()
         on_workers(() -> Base.invokelatest(respond_shared, kb, req))
-    end
+    end), host, c.shared.port)
     Threads.@spawn warm_up(kb; shared = true)
     return server
 end
@@ -287,10 +295,10 @@ function serve_local(; kb::KB = kb(), port::Integer = parse(Int, get(ENV, "ZEMI_
         current_site(c) === nothing ? @info("Not set up yet: Setup opens in the browser once the site is built, in a few minutes") :
                                       announce_setup()
     end
-    return HTTP.serve!("127.0.0.1", port) do req
+    return HTTP.listen!(service_handler(kb, function (req)
         revise_code()
         on_workers(() -> Base.invokelatest(respond_service, kb, req; shared = false))
-    end
+    end), "127.0.0.1", port)
 end
 
 """
@@ -507,7 +515,8 @@ function start_shared(; kaimon_mode::Union{Symbol,Nothing} = nothing, dev::Bool 
     begin_sources() = (STARTING[] = false; push!(r.tasks, follow_sources(db)); catch_up_libraries!(db); upgrade_landscape(db))
     ready === nothing ? begin_sources() : @async (try wait(ready) catch end; begin_sources())
     db.config.dataset.role == :none || start_import(db)
-    push!(r.tasks, follow_dataset!(db), start_watch!(db), follow_backups(db), follow_offsite(db), follow_notifications(db))
+    push!(r.tasks, follow_dataset!(db), start_watch!(db), follow_backups(db), follow_offsite(db), follow_notifications(db),
+                   follow_access(db), follow_hub_containers(db))
     hosted && push!(r.tasks, start_autosync!(db))
     dev && push!(r.stops, start_dev!(db; api = "http://127.0.0.1:$(db.config.shared.port)", dev_port))
     return r

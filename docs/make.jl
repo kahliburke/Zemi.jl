@@ -108,7 +108,7 @@ DocumenterVitepress.vitepress_components(::KnowledgeBaseSite) =
                                                       "KBDownload", "KBBibliography", "KBMissing", "KBWatch", "KBDaily", "KBInLibraries", "KBAuthors", "KBAccount",
                                                       "KBSources", "KBServices",
                                                       "KBAccountPage", "KBLibraryStatus", "KBOperations", "KBConfiguration", "KBLayers", "KBAdmin", "KBUpdate", "KBPalette", "KBShare",
-                                                      "KBProjects", "KBFindings", "KBMarkdownAttachment", "KBPaperPage", "KBPaperList", "KBTopics", "KBTopicPage",
+                                                      "KBProjects", "KBProjectNotebooks", "KBWorking", "KBFindings", "KBMarkdownAttachment", "KBPaperPage", "KBPaperList", "KBTopics", "KBTopicPage",
                                                       "KBStatusTables", "KBCodeFilePage", "KBCodebasePage", "KBCodebases", "KBDayPage",
                                                       "KBRecordPage", "KBRecords", "KBResourcePage", "KBResources", "KBExplore",
                                                       "KBSetup", "KBInstall", "KBOpenSource")]
@@ -282,7 +282,7 @@ end
 # The service's own pages (service/*.md) are built but not listed: the top bar's menu (KBAccount.vue)
 # leads to those the person's roles open.
 pages = !isempty(ONLY) ? ONLY :
-    ["Home" => "index.md", kb_pages..., "Projects" => "projects.md", "Findings" => "findings.md",
+    ["Home" => "index.md", kb_pages..., "Projects" => "projects.md", "Working now" => "working.md", "Findings" => "findings.md",
      (isempty(notebook_pages) ? [] : ["Notebooks" => notebook_pages])..., "Open source" => "open-source.md"]
 
 # The site's packages, beside the build folder (the development server's are written as it starts).

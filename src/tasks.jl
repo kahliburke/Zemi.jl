@@ -105,8 +105,8 @@ end
 const TASKS_CHANGED = Threads.Condition()
 const TASKS_VERSION = Ref(0)
 
-"Note a change to projects or tasks, waking those waiting for one."
-tasks_changed!() = lock(() -> (TASKS_VERSION[] += 1; notify(TASKS_CHANGED)), TASKS_CHANGED)
+"Note a change to projects or tasks (their libraries and findings too), waking those waiting for one."
+tasks_changed!() = (lock(() -> (TASKS_VERSION[] += 1; notify(TASKS_CHANGED)), TASKS_CHANGED); dataset_touched!())
 
 "The latest event of any task's activity, by id: what an agent waiting for people starts from."
 last_event_id(kb::KB) = Int(coalesce(scalar(kb, "SELECT max(id) FROM task_events"), 0))

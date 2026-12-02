@@ -9,6 +9,8 @@ meaning and running agents need Zemi's API behind it.
 | Paper of the day, with its figures | ✓ | ✓ | ✓ |
 | Status tables; the arXiv watch's last check | ✓ | ✓ | ✓ |
 | Keyword search (titles, authors, summaries, topics, ids) | ✓ | ✓ | ✓ |
+| Explore: the map and the space, cards, drift, nearest in meaning; its search by title | ✓ | ✓ | ✓ |
+| Explore: mapping a cluster or a search by itself, judging suggested links | | ✓ | ✓ |
 | Sections on the paper's pages, or as text; figure galleries | | ✓ | ✓ |
 | Full-text and semantic search | | ✓ | ✓ |
 | Adding papers, sync, checking arXiv | | ✓ | ✓ |
@@ -95,7 +97,8 @@ Set `ZEMI_SITE_CLEAN_URLS=0` when building for a static host that requires liter
 HTML filenames. The public demo uses this setting.
 
 A built site is a folder any web server can host. Without the API, search uses `papers.json` and
-shows *offline*. The demo is a static copy.
+shows *offline*. The explore page draws the map as it was when the site was built, with the documents
+open to anyone. The demo is a static copy.
 
 ```@raw html
 <figure class="shot">

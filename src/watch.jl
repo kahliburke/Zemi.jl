@@ -219,12 +219,13 @@ function take_watched!(kb::KB; progress = msg -> nothing, cancelled = () -> fals
         recorded, read = [read; recorded], String[]
     end
     why = Dict(String(r.id) => "$(RELEVANCE[r.relevance+1]): $(r.reason)" for r in rows)
+    at = now_iso()                                   # one pass's papers taken together, listed by their rating
     function arrived!(ids, how)
         add_papers!(kb, ids; source = "watch")
         transaction(kb) do
             for id in ids
                 execute!(kb, "UPDATE mentions SET message = ? WHERE paper_id = ? AND source = 'watch'", (why[id], paper_id(kb, id)))
-                execute!(kb, "UPDATE watch SET taken = ?, taken_at = ? WHERE doc_id = ?", (how, now_iso(), id))
+                execute!(kb, "UPDATE watch SET taken = ?, taken_at = ? WHERE doc_id = ?", (how, at, id))
             end
         end
     end

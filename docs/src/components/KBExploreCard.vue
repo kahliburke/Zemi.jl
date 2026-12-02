@@ -25,7 +25,7 @@ const citable = computed(() => props.node.kind !== 'finding' && props.node.kind 
     <p class="kbx-meta"><i class="kbx-swatch" :style="{ background: colour }"></i>{{ kindName(node.kind) }}<template
       v-if="node.year"> · {{ node.year }}</template><template v-if="node.read === false"> · abstract only</template></p>
     <p v-if="cluster" class="kbx-cluster" :title="cluster">{{ cluster }}</p>
-    <h3><a :href="node.page" target="_blank" rel="noopener"><KBTitle :text="node.title" /></a></h3>
+    <h3><a :href="node.page || undefined" target="_blank" rel="noopener"><KBTitle :text="node.title" /></a></h3>
     <template v-if="shown">
       <p v-if="byline(shown)" class="kbx-byline">{{ byline(shown) }}</p>
       <KBClampText data-share-text v-if="text" :head="head" :html="render(text)" />

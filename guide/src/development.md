@@ -42,13 +42,15 @@ does the same for the shared service, with `ZEMI_LOCAL_SIGN_IN=1` to sign in wit
 `demo/` holds the demo knowledge base: `config.toml`, `content/`, and `seed.jl` (projects, tasks,
 findings). Its papers come from a dataset made once by `demo/make_dataset.jl` (with Ollama, Qdrant
 and Kaimon), kept in `~/.local/share/zemi/demo/dataset` rather than the cache, which is safe to
-clear. The Docs workflow downloads it from the `demo-dataset-v1` release and checks it against
-`demo/dataset.sha256`. To publish a new one:
+clear: the papers it reads in full (`PAPERS` in `demo/demo.jl`) and those it records by their
+abstracts (`RECORDED`, found by `demo/find_papers.jl`). `--keep-summaries` remakes it without
+summarizing the papers read before again. The Docs workflow downloads it from the
+`demo-dataset-v2` release and checks it against `demo/dataset.sha256`. To publish a new one:
 
 ```sh
 COPYFILE_DISABLE=1 tar --no-mac-metadata --no-xattrs --zstd -cf demo-dataset.tar.zst -C ~/.local/share/zemi/demo/dataset .
 shasum -a 256 demo-dataset.tar.zst | cut -d' ' -f1 > demo/dataset.sha256
-gh release upload demo-dataset-v1 demo-dataset.tar.zst --clobber
+gh release upload demo-dataset-v2 demo-dataset.tar.zst --clobber
 ```
 
 ```sh

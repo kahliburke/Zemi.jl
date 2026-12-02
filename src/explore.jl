@@ -27,13 +27,16 @@ What each document's links are read from, as it is now, by its row: a record's c
 parse, else its fetched reference list (empty for a paper with neither). A document whose version
 changes has its links read again.
 """
-link_versions(kb::KB) = Dict(Int(r.id) => String(r.v) for r in query(kb, """
-    SELECT p.id, CASE WHEN x.paper_id IS NOT NULL THEN 'r:' || x.content_sha
-                      WHEN s.paper_id IS NOT NULL THEN 'p:' || s.file_sha || ':' || s.parser_version
-                      WHEN f.paper_id IS NOT NULL THEN 'f:' || f.fetched_at
-                      ELSE '' END AS v
-    FROM papers p LEFT JOIN records x ON x.paper_id = p.id LEFT JOIN parses s ON s.paper_id = p.id
-                  LEFT JOIN references_fetched f ON f.paper_id = p.id"""))
+link_versions(kb::KB) = Dict(Int(r.id) => String(r.v) for r in query(kb, "SELECT p.id, $LINK_VERSION AS v FROM $LINK_SOURCES"))
+
+# A document's link version (see `link_versions`) in SQL, over `LINK_SOURCES`: the one expression both
+# reading the links and asking whether they are behind go by.
+const LINK_VERSION = """CASE WHEN x.paper_id IS NOT NULL THEN 'r:' || x.content_sha
+                             WHEN s.paper_id IS NOT NULL THEN 'p:' || s.file_sha || ':' || s.parser_version
+                             WHEN f.paper_id IS NOT NULL THEN 'f:' || f.fetched_at
+                             ELSE '' END"""
+const LINK_SOURCES = """papers p LEFT JOIN records x ON x.paper_id = p.id LEFT JOIN parses s ON s.paper_id = p.id
+                        LEFT JOIN references_fetched f ON f.paper_id = p.id"""
 
 "The document kinds an `@` reference names that are documents here."
 const LINKED_KINDS = ("paper", "record", "code", "resource")
@@ -684,12 +687,8 @@ end
 
 "Whether some document's links have not been read as its text now is."
 links_behind(kb::KB) = !ismissing(scalar(kb, """
-    SELECT 1 FROM papers p LEFT JOIN records x ON x.paper_id = p.id LEFT JOIN parses s ON s.paper_id = p.id
-    LEFT JOIN document_links_read r ON r.paper_id = p.id
-    WHERE r.paper_id IS NULL OR r.version != CASE WHEN x.paper_id IS NOT NULL THEN 'r:' || x.content_sha
-                                                  WHEN s.paper_id IS NOT NULL THEN 'p:' || s.file_sha || ':' || s.parser_version
-                                                  ELSE '' END
-    LIMIT 1"""))
+    SELECT 1 FROM $LINK_SOURCES LEFT JOIN document_links_read r ON r.paper_id = p.id
+    WHERE r.paper_id IS NULL OR r.version != $LINK_VERSION LIMIT 1"""))
 
 # ── The graph a caller sees ───────────────────────────────────────────────────────────────────────
 
@@ -757,7 +756,7 @@ function explore_graph(kb::KB, caller::Caller; center::AbstractString = "", dept
             end
             ismissing(r.target) && continue
             t = String(r.target)
-            String(r.kind) == "finding" ? push!(E, (ref, uppercase(t), "evidence")) : shown(t) && push!(E, (ref, t, "evidence"))
+            String(r.kind) in ("finding", "task") ? push!(E, (ref, uppercase(t), "evidence")) : shown(t) && push!(E, (ref, t, "evidence"))
         end
     end
     if "task" in kinds && "task" in links && !isempty(projects)
@@ -773,6 +772,23 @@ function explore_graph(kb::KB, caller::Caller; center::AbstractString = "", dept
             push!(E, (ref, String(r.target), "task"))
         end
     end
+    filter!(e -> (shown(e[1]) || haskey(extra, e[1])) && (shown(e[2]) || haskey(extra, e[2])), E)
+    # A finding or task is drawn beside the documents its links reach, through other findings and tasks
+    # too; one whose links reach none has no place on the map, and is left out.
+    reach = Dict{String,Vector{String}}()
+    for (a, b, _) in E
+        push!(get!(Vector{String}, reach, a), b); push!(get!(Vector{String}, reach, b), a)
+    end
+    placed = Set{String}(a for a in keys(docs) if shown(a))
+    found = Set{String}()
+    frontier = [x for x in keys(extra) if any(in(placed), get(reach, x, ()))]
+    while !isempty(frontier)
+        x = pop!(frontier)
+        x in found && continue
+        push!(found, x)
+        append!(frontier, (y for y in get(reach, x, ()) if haskey(extra, y) && !(y in found)))
+    end
+    filter!(kv -> first(kv) in found, extra)
     filter!(e -> (shown(e[1]) || haskey(extra, e[1])) && (shown(e[2]) || haskey(extra, e[2])), E)
     linked = Set{Tuple{String,String}}()
     for (a, b, _) in E
@@ -971,6 +987,46 @@ function explore_node(kb::KB, caller::Caller, id::AbstractString)
                             "published" => coalesce(r.published, ""), "venue" => coalesce(r.journal_ref, ""),
                             "abstract" => coalesce(r.abstract, ""), "summary" => summary, "topics" => topics,
                             "read" => Bool(r.read), "page" => explore_page(kb.config, id, r.metadata_at))
+end
+
+"""
+    write_explore_site!(kb, public; write) -> Int
+
+The explore page as a static copy of the site draws it, with no service to ask, as one not signed in
+sees it: the map of the documents read in full and of every document (`kb-data/explore/read.json` and
+`all.json`, see [`explore_graph`](@ref)), and each document's card with its nearest by meaning on each
+map and how it is cited (`kb-data/explore/docs/<slug>.json`, see [`explore_node`](@ref)). A document's `page` is its page's
+path on the site, empty for a kind the site has no pages of. Nothing while no map was made. Returns how
+many cards were written.
+"""
+function write_explore_site!(kb::KB, public::AbstractString; write = write_if_changed)
+    m = read_explore(kb.config)
+    m === nothing && return 0
+    dir = joinpath(public, "kb-data", "explore")
+    hidden = unfound_documents(kb, ANONYMOUS)
+    page(id, p) = startswith(p, "https://arxiv.org/") ? p : something(document_kind(id), PAPER).site ? document_page(id) : ""
+    kinds = ("paper", "record", "code", "resource", "finding", "task")
+    ids = Set{String}()
+    for v in EXPLORE_VIEWS
+        g = explore_graph(kb, ANONYMOUS; abstracts = v == "all", kinds)
+        for n in g["nodes"]
+            n["page"] = page(n["id"], n["page"])
+            push!(ids, n["id"])
+        end
+        write(joinpath(dir, "$v.json"), JSON.json(g))
+    end
+    views = get(m, "views", Dict())
+    cards = 0
+    for id in ids
+        card = try explore_node(kb, ANONYMOUS, id) catch; continue end
+        card["page"] = page(id, card["page"])
+        card["cite"] = try cite_json(kb, id)["cite"] catch; "" end
+        card["near"] = Dict(v => [p for p in get(get(get(views[v], "docs", Dict()), id, Dict()), "nd", ()) if !(String(p[1]) in hidden)]
+                            for v in EXPLORE_VIEWS if haskey(views, v))
+        write(joinpath(dir, "docs", page_slug(id) * ".json"), JSON.json(card))
+        cards += 1
+    end
+    return cards
 end
 
 "The opening of record `id`'s text, its figures left out, for a card: at most `most` characters."

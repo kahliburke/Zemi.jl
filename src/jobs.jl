@@ -87,6 +87,7 @@ const CHANGED_LOCK = ReentrantLock()
 
 "Note that the documents `ids` changed, or with none, that something did that names none."
 note_changes!(ids) = lock(CHANGED_LOCK) do
+    dataset_touched!()
     CHANGED[] === nothing && return
     isempty(ids) ? (CHANGED[] = nothing) : union!(CHANGED[], ids)
     return

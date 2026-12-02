@@ -108,9 +108,9 @@ Link document `id` to project `key`, or undo the link. A codebase stays linked t
 the codebase of.
 """
 link_document!(kb::KB, id::AbstractString, key::AbstractString) =
-    (execute!(kb, "INSERT OR IGNORE INTO document_projects VALUES (?, ?)", document_project(kb, id, key)); nothing)
+    (execute!(kb, "INSERT OR IGNORE INTO document_projects VALUES (?, ?)", document_project(kb, id, key)); dataset_touched!(); nothing)
 unlink_document!(kb::KB, id::AbstractString, key::AbstractString) =
-    (execute!(kb, "DELETE FROM document_projects WHERE paper_id = ? AND project_id = ?", document_project(kb, id, key)); nothing)
+    (execute!(kb, "DELETE FROM document_projects WHERE paper_id = ? AND project_id = ?", document_project(kb, id, key)); dataset_touched!(); nothing)
 
 function document_project(kb::KB, id::AbstractString, key::AbstractString)
     pid = paper_id(kb, id)

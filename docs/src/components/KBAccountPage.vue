@@ -17,7 +17,8 @@ import { pageLink } from './kbLinks'
 type Token = { id: number; name: string; prefix: string; permissions: string[]; created_at: string; expires_at: string;
                last_used: string; revoked: boolean; scope: string }
 type Account = { name: string; email: string; via: string; permissions: string[]; quotas: Record<string, number | null>;
-                 accounts: boolean; roles: string[]; tokens: Token[]; permission_groups: PermissionGroup[] }
+                 accounts: boolean; roles: string[]; tokens: Token[]; permission_groups: PermissionGroup[];
+                 slate: { show: string; drop_in: string } | null; slate_shared: boolean }
 const acct = ref<Account | null>(null)
 // What their library holds, for a line leading to its page.
 const library = ref<{ folders: number; documents: number } | null>(null)
@@ -49,6 +50,18 @@ async function saveName() {
     setTimeout(() => { savedName.value = false }, 1500)
   } catch (e: any) { error.value = e.message }
 }
+// How they may be seen working on a notebook, and joined there (see Working now).
+const slateShow = ref('off')
+const slateDrop = ref('no')
+const savedSlate = ref(false)
+async function saveSlate() {
+  error.value = ''
+  try {
+    await post('/api/me/slate', JSON.stringify({ show: slateShow.value, drop_in: slateDrop.value }))
+    savedSlate.value = true
+    setTimeout(() => { savedSlate.value = false }, 1500)
+  } catch (e: any) { error.value = e.message }
+}
 const made = ref<{ token: string } | null>(null)
 // Which of the new token's lines was copied last, to mark its button for a moment.
 const copied = ref('')
@@ -57,6 +70,8 @@ async function load() {
   try {
     acct.value = await getJSON('/api/me')
     shownAs.value = acct.value?.name ?? ''
+    slateShow.value = acct.value?.slate?.show ?? 'off'
+    slateDrop.value = acct.value?.slate?.drop_in ?? 'no'
     if (preset.value !== 'choose') pick(preset.value)
   } catch (e: any) { error.value = e.message }
   if (acct.value?.permissions.includes('library')) {
@@ -112,6 +127,29 @@ const live = computed(() => (acct.value?.tokens ?? []).filter(t => !t.revoked &&
         </details>
 
         <KBNotifications />
+
+        <template v-if="acct.slate && acct.slate_shared">
+          <h2>Working on notebooks</h2>
+          <p class="kb-dim">What people of your projects see while you work on a Slate notebook, on
+            <a :href="pageLink('/working')">Working now</a>, and whether they can join you. A notebook can set these for everyone in it.</p>
+          <div class="kbac-slate">
+            <label>Show what I'm working on
+              <select v-model="slateShow" @change="saveSlate">
+                <option value="off">Off</option>
+                <option value="visible">Visible: the notebook, and that I'm in it</option>
+                <option value="details">With details: also its outline and latest figure</option>
+              </select>
+            </label>
+            <label>Let people drop in
+              <select v-model="slateDrop" @change="saveSlate">
+                <option value="no">No</option>
+                <option value="ask">Ask me first</option>
+                <option value="open">Open: they join straight away</option>
+              </select>
+            </label>
+            <span v-if="savedSlate" class="kb-dim">Saved</span>
+          </div>
+        </template>
 
         <template v-if="library">
           <h2>Your library</h2>
@@ -181,4 +219,7 @@ const live = computed(() => (acct.value?.tokens ?? []).filter(t => !t.revoked &&
   border: 1px solid var(--vp-c-divider); background: var(--vp-c-bg); color: var(--vp-c-text-2); cursor: pointer; }
 .kbac-copy:hover { color: var(--vp-c-brand-1); border-color: var(--vp-c-brand-1); }
 .kbac-presets { display: flex; flex-wrap: wrap; gap: 0.4rem 1.2rem; font-size: 0.9rem; }
+.kbac-slate { display: flex; flex-wrap: wrap; align-items: end; gap: 0.8rem 1.6rem; margin: 0.4rem 0 1rem; }
+.kbac-slate label { display: flex; flex-direction: column; gap: 0.3rem; font-size: 0.9rem; }
+.kbac-slate select { padding: 0.3rem 0.5rem; border-radius: 8px; border: 1px solid var(--vp-c-divider); background: var(--vp-c-bg-soft); color: var(--vp-c-text-1); }
 </style>
