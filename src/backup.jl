@@ -33,13 +33,16 @@ backup_stamp(t::DateTime) = Dates.format(t, dateformat"yyyymmdd\THHMMSS\Z")
 parse_backup_stamp(s::AbstractString) =
     occursin(r"^\d{8}T\d{6}Z$", s) ? DateTime(s[1:end-1], dateformat"yyyymmdd\THHMMSS") : nothing
 
-"Make the backups folder, readable only by its owner: a snapshot holds the config, and its secrets."
+"""
+Make the backups folder, readable only by its owner: a snapshot holds the config, and its secrets. A
+backups folder another user owns, as a volume's mount point is, cannot be made so: the folders in it
+that hold the backups are instead.
+"""
 function backup_root(c::Config)
     root = backup_dir(c)
-    for d in (root, joinpath(root, "snapshots"), joinpath(root, "kept"))
-        mkpath(d)
-    end
-    Sys.isunix() && chmod(root, 0o700)
+    inner = (joinpath(root, "snapshots"), joinpath(root, "kept"), joinpath(root, "vectors"))
+    foreach(mkpath, (root, inner...))
+    Sys.isunix() && foreach(d -> chmod(d, 0o700), stat(root).uid == _my_uid() ? (root,) : inner)
     return root
 end
 
@@ -433,7 +436,7 @@ function restore_backup!(c::Config, name::AbstractString; config_files::Bool = f
         if config_files && isdir(joinpath(state, "config"))
             conf = dirname(config_path())
             mkpath(conf)
-            chmod(conf, 0o700)
+            stat(conf).uid == _my_uid() && chmod(conf, 0o700)      # (not a mount point another user owns)
             for f in readdir(joinpath(state, "config"))
                 cp(joinpath(state, "config", f), joinpath(conf, f); force = true)
                 chmod(joinpath(conf, f), 0o600)
