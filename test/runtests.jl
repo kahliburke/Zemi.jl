@@ -37,8 +37,9 @@ block(page, lines...) = RawBlock(page, collect(lines))
 temp_config(; kw...) = Config(; data_dir = mktempdir(), collection_prefix = "zemi_test", kw...)
 
 # The suite's testsets: all of them, or with names given as arguments (`run_tests(pattern = "dataset")`
-# passes its pattern so) those whose names contain one, each timed for the report at the end. One left
-# out is left out as the file is read, so it is not even compiled.
+# passes its pattern so) those whose names contain one, and those of an area (a file, as `task_notes`)
+# named whole, each timed for the report at the end. One left out is left out as the file is read, so
+# it is not even compiled.
 const ONLY = lowercase.(ARGS)
 const TIMES = Pair{String,Float64}[]
 # The testsets by time, slowest first, when the run ends (pass or fail): zemi-test-times.txt in the temp folder.
@@ -47,7 +48,8 @@ atexit() do
     write(joinpath(tempdir(), "zemi-test-times.txt"), report)
 end
 macro zset(name::String, body)
-    isempty(ONLY) || any(o -> occursin(o, lowercase(name)), ONLY) || return nothing
+    area = lowercase(splitext(basename(String(__source__.file)))[1])
+    isempty(ONLY) || area in ONLY || any(o -> occursin(o, lowercase(name)), ONLY) || return nothing
     run = esc(Expr(:macrocall, Symbol("@testset"), __source__, name, body))
     return quote
         let t0 = time()
@@ -131,11 +133,85 @@ end
 # A shared service's config, as the tests that sign people in use it.
 shared_config(; kw...) = K.SharedConfig(; base_url = "http://127.0.0.1:8800", admins = ["boss@example.org"], kw...)
 
+# Projects and tasks, run for one person, Rowan (whom work and questions go to), with an agent working
+# for them: (kb, Rowan's account, Rowan, the agent).
+function for_rowan(config = temp_config())
+    kb = open_kb(config)
+    R = K.owner(kb).email
+    return kb, R, K.person("Rowan"; id = R), K.agent("Claude for Rowan"; id = R)
+end
+# An agent's plan with two steps, approved by its person and under way: (the plan, step one, step two).
+function started_plan!(kb, key, me, bot; milestone = "")
+    plan = K.create_task!(kb, key, "Plan the work"; body = "1. a\n2. b", milestone, subtasks = ["Step one", "Step two"], status = "ready", by = bot)
+    K.update_task!(kb, plan; status = "ready", by = me)
+    K.update_task!(kb, plan; status = "in_progress", by = bot)
+    steps = K.task(kb, plan).subtasks_list
+    return plan, steps[1].ref, steps[2].ref
+end
+# An agent's plan, proposed, with a step and a task under the step: (top, middle, bottom).
+function nested_plan!(kb, key, bot)
+    top = K.create_task!(kb, key, "Top"; subtasks = ["Middle"], by = bot)
+    middle = K.task(kb, top).subtasks_list[1].ref
+    return top, middle, K.create_task!(kb, key, "Bottom"; parent = middle, by = bot)
+end
+# Rowan's project DM, whose work is in a codebase (an empty folder, returned with its id), with its
+# milestone First and a plan under way in it: (root, codebase, plan, step one, step two).
+function demo_project!(kb, me, bot)
+    root = mktempdir()
+    id = K.add_codebase!(kb, root; name = "demo")
+    K.create_project!(kb, "Demo"; key = "DM", codebase = id, by = me)
+    K.create_milestone!(kb, "DM", "First"; due = "2026-11-01")
+    return root, id, started_plan!(kb, "DM", me, bot; milestone = "First")...
+end
+# The knowledge base's MCP tools by name, with `kb` the one served, and two agent sessions: Ada's, with
+# every permission, and Bea's, with the tasks' alone. Calls outside either act for whoever runs it.
+function with_tools(f, kb)
+    K._KB[] = kb
+    callers = ("s-ada" => ("Ada", Set(K.PERMISSION_NAMES)), "s-bea" => ("Bea", Set(["tasks.view", "tasks.edit"])))
+    for (s, (name, permissions)) in callers
+        K.MCP_CALLERS[s] = (K.Caller(nothing, name, "", permissions, :token, nothing), K.Dates.now())
+    end
+    as(session) = f -> task_local_storage(f, :gate_caller, session)
+    try
+        f(Dict(t.name => t.f for t in K.TOOLS[]), as("s-ada"), as("s-bea"))
+    finally
+        K._KB[] = nothing
+        foreach(c -> delete!(K.MCP_CALLERS, first(c)), callers)
+    end
+end
+# A request to `kb`'s API as whoever runs it: (status, the answer parsed).
+api_call(kb, method, path, body = nothing) =
+    (r = K.handle(kb, K.HTTP.Request(method, path, ["Content-Type" => "application/json"], body === nothing ? "" : K.JSON.json(body)));
+     (r.status, K.JSON.parse(String(r.body))))
+
+# The text of a tool's answer, also one that carries images (as JSON after Kaimon's sentinel).
+function mcp_text(r)
+    sentinel = K.kaimon().KaimonGate.MCP_CONTENT_SENTINEL
+    return startswith(r, sentinel) ? K.JSON.parse(r[ncodeunits(sentinel)+1:end])["content"][1]["text"] : r
+end
+# A PDF with a page for each text given, its bytes.
+function test_pdf(texts...)
+    dir = mktempdir()
+    pages = map(enumerate(texts)) do (n, text)
+        f = joinpath(dir, "p$n.txt")
+        write(f, "%%MediaBox 0 0 612 792\n%%Font F1 Helvetica\nBT /F1 10 Tf 72 700 Td ($text) Tj ET\n")
+        f
+    end
+    run(`$MUTOOL create -o $(joinpath(dir, "doc.pdf")) $pages`)
+    return read(joinpath(dir, "doc.pdf"))
+end
+# A task's reference in a tool's answer ("DM-6 proposed, …").
+ref_in(text) = match(r"\b([A-Z][A-Z0-9]*-\d+)\b", text)[1]
+# Searching tasks by their words alone.
+nomeaning(kb, text) = Tuple{Int,String}[]
+
 # The suite, a file for each area, included in its testset: each testset in them is a statement of its
 # own, compiled when it runs. As one block, the whole suite would be compiled as a single function
 # before its first test ran, which takes many minutes.
 const AREAS = ["documents", "ingest", "library", "records", "codebases", "search", "explore", "agents",
-               "dataset", "projects", "service", "site", "backups", "running", "collab", "integration"]
+               "dataset", "projects", "tasks", "task_notes", "task_search", "task_commits", "milestones",
+               "findings", "project_files", "project_api", "agent_tools", "schema",
+               "service", "site", "backups", "running", "collab", "integration"]
 @testset "Zemi" begin
     for area in AREAS
         include(area * ".jl")
