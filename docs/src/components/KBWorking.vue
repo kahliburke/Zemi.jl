@@ -11,7 +11,8 @@ import { ref, computed } from 'vue'
 import { getJSON, post, onLive, every, api } from './kbApi'
 import { clock, plural } from './kbFormat'
 import { projectHref, pageLink, projectChatHref } from './kbLinks'
-import { myHub, changeHub, hubJoin } from './kbHub'
+import { hubJoin } from './kbHub'
+import KBHubAddress from './KBHubAddress.vue'
 
 type Person = { name: string; since: string }
 type Card = { project: string; room: string; document: string; title: string; people: Person[]; others: number; server: boolean;
@@ -74,13 +75,15 @@ const working = computed(() => cards.value.reduce((n, c) => n + c.people.length 
       <template v-else-if="loaded">
         <p v-if="project" class="kb-dim">
           {{ cards.length ? `${plural(working, 'person', 'people')} working in ${plural(cards.length, 'notebook')}, here or on their own hubs.` :
-             'No one is working in one of its notebooks right now.' }}
+             'No one is in this project\'s notebooks right now.' }}
         </p>
-        <p v-else class="kb-dim">
-          {{ cards.length ? `${plural(working, 'person', 'people')} in ${plural(cards.length, 'notebook')}.` : 'Nobody is working on a notebook you can see right now.' }}
-          What you show of your own work is set on <a :href="pageLink('/service/account')">your account</a>.
-          Your hub: <code>{{ myHub }}</code> <button class="kb-link kbw-change" @click="changeHub">change</button>
-        </p>
+        <template v-else>
+          <p class="kb-dim">
+            {{ cards.length ? `${plural(working, 'person', 'people')} in ${plural(cards.length, 'notebook')}.` : 'No one is in a notebook right now.' }}
+          </p>
+          <p class="kb-dim kbw-hub">Joining opens the notebook on your hub <KBHubAddress /></p>
+          <p class="kb-dim">You choose what others see of your work on <a :href="pageLink('/service/account')">your account page</a>.</p>
+        </template>
         <div class="kbw-cards">
           <article v-for="c in cards" :key="c.room" class="kbw-card">
             <img v-if="c.details?.shot" class="kbw-shot" :src="shot(c)" alt="" loading="lazy" />
@@ -146,6 +149,6 @@ const working = computed(() => cards.value.reduce((n, c) => n + c.people.length 
 .kbw-join { display: inline-block; text-decoration: none; }
 .kbw-second { font-size: 0.85rem; }
 .kbw-asked { font-size: 0.85rem; }
-.kbw-change { font-size: 0.85rem; }
+.kbw-hub { display: flex; align-items: center; gap: 0.4rem; flex-wrap: wrap; }
 .kbw-chat { text-decoration: none; }
 </style>

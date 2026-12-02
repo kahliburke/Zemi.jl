@@ -7,9 +7,13 @@ const KEY = 'zemiSlateHub'
 const FIRST = 'http://localhost:8765'
 export const myHub = ref(typeof localStorage === 'undefined' ? FIRST : (localStorage.getItem(KEY) || FIRST))
 
-export function changeHub() {
-  const v = prompt('The address of your own Slate hub', myHub.value)
-  if (v && /^https?:\/\//.test(v.trim())) { myHub.value = v.trim().replace(/\/+$/, ''); localStorage.setItem(KEY, myHub.value) }
+/** Remember `address` as the person's hub. Returns false, changing nothing, unless it is an http(s) address. */
+export function setHub(address: string): boolean {
+  const v = address.trim().replace(/\/+$/, '')
+  if (!/^https?:\/\/[^\s/]+/.test(v)) return false
+  myHub.value = v
+  localStorage.setItem(KEY, v)
+  return true
 }
 
 /** The address on the person's hub that joins `document`'s room, of `project` at knowledge base `kb`. */

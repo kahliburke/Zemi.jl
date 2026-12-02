@@ -10,7 +10,8 @@ import { ref, computed, onMounted, onUnmounted } from 'vue'
 import { getJSON, post, onLive, every, api } from './kbApi'
 import { clock } from './kbFormat'
 import { projectHref } from './kbLinks'
-import { myHub, changeHub, hubJoin } from './kbHub'
+import { hubJoin } from './kbHub'
+import KBHubAddress from './KBHubAddress.vue'
 import KBWorking from './KBWorking.vue'
 
 type Notebook = { name: string; title: string; changed: number; people: string[]; open: string; document: string }
@@ -97,8 +98,8 @@ const diffLines = computed(() => (diff.value ?? '').split('\n').map(l => ({ text
       <h2 class="kbpn-h2">Being worked on</h2>
       <KBWorking :project="project" />
       <h2 class="kbpn-h2">Kept on the project's hub</h2>
-      <p v-if="hosted" class="kb-dim kbpn-sub">Open one in the browser, or in your own Slate hub (<code>{{ myHub }}</code>
-        <button class="kb-link kbpn-change" @click="changeHub">change</button>), where its cells can run on your machine or the project's server.</p>
+      <p v-if="hosted" class="kb-dim kbpn-sub">Open one in the browser, or in your own Slate hub, where its cells can run on your machine or on the project's server.</p>
+      <p v-if="hosted" class="kb-dim kbpn-sub kbpn-hub">Your hub <KBHubAddress /></p>
     </template>
     <p v-if="!loaded" class="kb-dim">Loading…</p>
     <p v-else-if="!project" class="kb-dim">No project named in the address.</p>
@@ -152,7 +153,7 @@ const diffLines = computed(() => (diff.value ?? '').split('\n').map(l => ({ text
 .kbpn-row { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 1.2fr) minmax(0, 1.5fr) auto auto auto; gap: 0.8rem; align-items: center;
   padding: 0.6rem 0; }
 .kbpn-own { text-decoration: none; color: inherit; white-space: nowrap; }
-.kbpn-change { font-size: inherit; }
+.kbpn-hub { display: flex; align-items: center; gap: 0.4rem; flex-wrap: wrap; }
 .kbpn-small { font-size: 0.82rem; padding: 0.15rem 0.6rem; border: 1px solid var(--vp-c-divider); border-radius: 6px; background: var(--vp-c-bg-soft); cursor: pointer; }
 .kbpn-small:disabled { opacity: 0.5; cursor: default; }
 .kbpn-history { margin: 0 0 0.8rem; padding: 0.6rem 0.8rem; border: 1px solid var(--vp-c-divider); border-radius: 10px; }
