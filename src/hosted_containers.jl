@@ -333,6 +333,25 @@ follow_hub_containers(kb::KB; seconds::Real = 60) = Threads.@spawn while !STOPPI
 end
 
 """
+    wake_room_hub!(kb, caller, project, document) -> Bool
+
+Start `project`'s hosted hub when `caller` joins `document`'s room from a hub of their own and the
+room's notebook is one the hosted hub keeps: the room holds no copy of it, so while that hub is down
+there is no one to fill theirs. Whether a start is under way.
+"""
+function wake_room_hub!(kb::KB, caller::Caller, project::AbstractString, document::AbstractString)
+    caller.via == :hosted_hub && return false
+    s = hosted_slate(kb)
+    p = uppercase(strip(String(project)))
+    (s === nothing || s.containers === nothing || !(p in s.projects)) && return false
+    r = query(kb, "SELECT hub FROM room_notebooks WHERE room = ?", (collab_room(p, document),))
+    (isempty(r) || only(r).hub != "hosted") && return false
+    hub_up(s, p) && return false
+    start_hub!(kb, p)
+    return hub_state(p).state in (:starting, :preparing)
+end
+
+"""
     hosted_ready_response(kb, req, params) -> HTTP.Response
 
 `/hosted/ready?project=P`, for a contributor waiting on `P`'s hub to start: `{ready, state, error}`.

@@ -766,6 +766,20 @@ end
         wait(K.start_hub!(kb, "RF"))
         @test [c[1] for c in calls] == ["image", "inspect", "rm", "run"] && made[] == K.hub_image(hc)
         @test check("text/html").status == 200
+        # Asleep, joining a room whose notebook the hosted hub keeps, from one's own hub, starts it: the room
+        # holds no copy. A room of a notebook on a person's own hub does not, nor does the hosted hub itself.
+        ada_c = K.session_caller(kb, K.start_session!(kb, ada, sh))
+        K.room_notebook!(kb, ada_c, "RF", "doc-h"; title = "Survey", hub = "hosted")
+        K.room_notebook!(kb, ada_c, "RF", "doc-o"; title = "Draft", hub = "own")
+        status[] = "exited"; up[] = false; K._hub_state!("RF", :stopped)
+        lock(() -> empty!(K.HUB_UP), K.HUB_LOCK)
+        @test !K.wake_room_hub!(kb, ada_c, "RF", "doc-o") && !K.wake_room_hub!(kb, ada_c, "RF", "doc-none")
+        hub_c = K.Caller(nothing, "RF server", "", Set(["read"]), :hosted_hub, nothing, Set(["RF"]))
+        @test !K.wake_room_hub!(kb, hub_c, "RF", "doc-h") && K.hub_state("RF").state == :stopped
+        @test K.wake_room_hub!(kb, ada_c, "RF", "doc-h")
+        @test timedwait(() -> K.hub_state("RF").state == :up, 10.0) == :ok
+        lock(() -> empty!(K.HUB_UP), K.HUB_LOCK)
+        @test !K.wake_room_hub!(kb, ada_c, "RF", "doc-h")                   # up: nothing to start
         # The page waiting on a start shows the latest line the container wrote, without its colours.
         K.DOCKER[] = args -> (; ok = true, out = "\e[32mPrecompiling KaimonSlate\e[0m\n┌ Info: Kaimon Slate hub\n└ @ Main hub.jl:9\n", err = "")
         @test K.hub_log_line(hc, "RF", :loading) == "┌ Info: Kaimon Slate hub"

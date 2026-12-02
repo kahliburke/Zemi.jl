@@ -412,7 +412,9 @@ route!("POST", "/api/projects/:key/collab/ticket"; need = "tasks.edit", project 
     nb isa AbstractDict && room_notebook!(c.kb, c.caller, c[:key], String(get(b, "document", "")); title = String(get(nb, "title", "")),
         outline = get(nb, "outline", String[]), show = String(get(nb, "show", "")), drop_in = String(get(nb, "drop_in", "")),
         hub = String(get(nb, "hub", "")), address = String(get(nb, "address", "")))
-    (; t..., hub_keys = room_hub_keys(c.kb, c[:key]))
+    # A notebook the project's hosted hub keeps is in its room only while that hub runs.
+    hub_starting = wake_room_hub!(c.kb, c.caller, c[:key], String(get(b, "document", "")))
+    (; t..., hub_keys = room_hub_keys(c.kb, c[:key]), hub_starting)
 end
 
 # Who a notebook's room is shared with, and changing it (working_now.jl).
