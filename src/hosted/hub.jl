@@ -10,6 +10,9 @@
 # Kaimon to be hosting it and starts a hub of its own.
 ENV["KAIMONSLATE_HOSTED"] = "zemi"
 ENV["KAIMONSLATE_NO_AUTOINDEX"] = "1"      # indexing packages' docs needs a Kaimon service of its own
+# The project's depot's scratch spaces, where an image that carries the hub's environment points its own
+# (Slate fixes their paths when it is compiled, there: see setup.jl).
+mkpath(joinpath(first(DEPOT_PATH), "scratchspaces"))
 using Kaimon, KaimonSlate, KaimonGate
 const S = KaimonSlate.NotebookServer
 
