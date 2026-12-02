@@ -1,11 +1,11 @@
 # Changelog
 
-## 0.6.0 (2026-11-30)
+## 0.6.0 (2026-12-02)
 
 ### Breaking
 
-- The database moves from schema 22 to 37 on first start, keeping a snapshot first
-  (`data.backups/kept/before-schema-37`); 0.5 cannot read it afterwards.
+- The database moves from schema 22 to 39 on first start, keeping a snapshot first
+  (`data.backups/kept/before-schema-39`); 0.5 cannot read it afterwards.
 - The shared knowledge base is exported as `default_kb()`; `kb` is no longer exported, so code and
   notebooks can name their own knowledge base `kb`.
 - `[landscape] clusters`, a fixed number of clusters, is replaced by `[landscape] resolution`
@@ -93,13 +93,26 @@
   finds task notes too, and a search's results can be shared as a link.
 - **Stable addresses**: the knowledge base's pages are at `/kb/…` and notebooks' at `/notebooks/…`;
   links to their former addresses, as notes and notifications keep them, are sent on.
-- **A summary says how it was made**: who wrote it, what it read, and the tokens it took.
+- **A summary says how it was made**: who wrote it, what it read, and the tokens it took, with an
+  agent's cache reads and writes counted apart. Schema 39 keeps them.
 - **Ingestion history** is kept per document, with a retry for those that failed, for
   `[ingestion] history_days` (90 by default).
 - **An About page** says who runs a shared knowledge base, where, and with which models.
 - **The site installs as an app**, and the public demo reads offline. `[shared] offer_notifications
   = false` keeps a site from offering notifications by itself.
+- **Section headings in PDFs**: a heading set in another typeface at the body's size or in a subset
+  bold face, numbered with a bar or colon (`1 | Introduction`), or opening a larger block of text is
+  found, and more named headings are known. Papers are read again once; only passages whose text
+  changed are embedded again.
+- **A project's chat**, beside its board, with a thread for each notebook; unread messages show on
+  Working now. Agents read and post with `project_chat` and `project_say`, and a thread or chosen
+  messages can be kept as a record of the project.
+- **Vectors Qdrant lost come back at the service's start**: layers whose collections are gone or
+  empty are restored from the latest vectors' snapshot, and what was embedded after it is embedded
+  again. Tasks' and findings' collections holding fewer points than recorded are made again whole.
 - The Status page and `/api/status` name the knowledge base and the Zemi version.
+- Administration shows the running Zemi version and its source commit. A container build stamps
+  the commit with the `ZEMI_BUILD_REVISION` build argument.
 - Admins see when each person was last active, on the web or by token.
 - The explore page's co-publications tell authors apart by ORCID.
 - Reads of a slow PDF, arXiv or Zotero give up when the connection goes quiet.
@@ -123,6 +136,10 @@ Off unless `[slate] shared` is set. Until Kaimon Slate 2.5 is released, it needs
   `[slate.hosted.containers]` the knowledge base runs each in a container of its own, limited and
   started when someone comes to its notebooks, stopped when idle. A project can have apps beside its
   hub (`[slate.hosted.apps]`).
+- **Hosted hubs on Kubernetes** (`[slate.hosted.containers.kubernetes]`): each project's hub runs
+  as a pod in a namespace, scaled to none when idle, on a volume the knowledge base also mounts.
+  A hub is sized by a request and a ceiling, and `[slate.hosted.containers.projects.<KEY>]` gives a
+  project its own.
 - **A project's Notebooks page** lists the notebooks being worked on and those kept on its hub, each
   with its history: the knowledge base keeps every version of a hosted project's notebooks in its
   content (`projects/<KEY>/notebooks/`, which content sync and the site leave out), with who worked on
