@@ -37,7 +37,7 @@ unheld_watch_sql() = """watch.doc_id NOT IN (SELECT doc_id FROM papers)
     AND (watch.doi IS NULL OR (NOT EXISTS (SELECT 1 FROM papers p WHERE lower(p.doi) = watch.doi)
         AND NOT EXISTS (SELECT 1 FROM doi_arxiv d JOIN papers p ON p.doc_id = d.doc_id WHERE d.doi = watch.doi)))"""
 
-watch_sources_enabled(c) = !isempty(c.watch_categories) || c.watch_citing_library
+watch_sources_enabled(c) = !isempty(c.watch_categories) || c.watch_citing_library || c.watch_missing_per_check > 0
 
 """
     watch!(kb; list = list_new_papers, now = now(UTC), progress, cancelled) -> Int
@@ -52,10 +52,11 @@ are placed again first when the group has changed (see [`replace_watched!`](@ref
 new papers were placed.
 """
 function watch!(kb::KB; list = (cat, since, c) -> list_new_papers(cat, since, c; patience = WATCH_PATIENCE), now::DateTime = Dates.now(UTC),
-                progress = msg -> nothing, cancelled = () -> false, openalex = openalex_watch)
+                progress = msg -> nothing, cancelled = () -> false, openalex = openalex_watch, references = missing_watch)
     c = kb.config
     since = Date(now) - Day(c.watch_days)
-    execute!(kb, "DELETE FROM watch WHERE published < ? AND coalesce(taken, '') NOT IN ('deferred','arriving')", (string(Date(now) - Day(4 * c.watch_days)),))
+    execute!(kb, """DELETE FROM watch WHERE published < ? AND coalesce(taken, '') NOT IN ('deferred','arriving')
+                        AND NOT EXISTS (SELECT 1 FROM json_each(watch.origins) WHERE value = ?)""", (string(Date(now) - Day(4 * c.watch_days)), MISSING_ORIGIN))
     replace_watched!(kb; progress)
     candidates = []
     for cat in c.watch_categories
@@ -68,6 +69,8 @@ function watch!(kb::KB; list = (cat, since, c) -> list_new_papers(cat, since, c;
         end
     end
     append!(candidates, openalex(kb, since; cancelled))
+    cancelled() && return 0
+    append!(candidates, references(kb; cancelled))
     cancelled() && return 0
     n = place_watch_candidates!(kb, candidates; progress)
     execute!(kb, "INSERT OR REPLACE INTO kv VALUES ('watch_checked_at', ?)", (now_iso(),))
@@ -265,6 +268,10 @@ function reserve_watch_read!(kb, source; day = Date(now(UTC)))
         week = sum((r.n for r in counts); init = 0)
         (c.watch_daily_reads >= 0 && today >= c.watch_daily_reads) && return false
         (c.watch_weekly_reads >= 0 && week >= c.watch_weekly_reads) && return false
+        if source == "missing"
+            used = sum((r.n for r in counts if endswith(r.key, "/missing")); init = 0)
+            used >= c.watch_missing_weekly_reads && return false
+        end
         execute!(kb, """INSERT INTO kv VALUES (?, '1') ON CONFLICT(key)
                         DO UPDATE SET value = CAST(value AS INTEGER) + 1""", (key,))
         return true
@@ -296,7 +303,7 @@ function take_watched!(kb::KB; progress = msg -> nothing, cancelled = () -> fals
                        record = ids -> (refresh_metadata!(kb, ids);
                                         isempty(cannot_run(kb, "embed", ids)) && embed_records!(kb, ids; progress, cancelled)))
     c = kb.config
-    rows = query(kb, """SELECT doc_id AS id, relevance, coalesce(reason, '') AS reason, taken FROM watch
+    rows = query(kb, """SELECT doc_id AS id, relevance, coalesce(reason, '') AS reason, taken, origins FROM watch
                         WHERE relevance IS NOT NULL AND ((taken IS NULL AND $(unheld_watch_sql())) OR taken = 'arriving'
                             OR (taken = 'deferred' AND doc_id IN (SELECT doc_id FROM papers WHERE access = 'open')))
                           AND doc_id NOT IN (SELECT doc_id FROM dropped WHERE restored_at IS NULL)
@@ -363,6 +370,7 @@ function take_watched!(kb::KB; progress = msg -> nothing, cancelled = () -> fals
         local_id === nothing || push!(records, local_id)
     end
     isempty(records) || record(records)
+    missing_ids = Set(r.id for r in rows if MISSING_ORIGIN in json_list(r.origins))
     deferred = Set(r.id for r in rows if isequal(r.taken, "deferred"))
     done = String[]
     for (i, id) in enumerate(read)
@@ -374,7 +382,8 @@ function take_watched!(kb::KB; progress = msg -> nothing, cancelled = () -> fals
             push!(records, local_id)
             continue
         end
-        if !reserve_watch_read!(kb, "watch"; day = today())
+        source = id in missing_ids ? "missing" : "watch"
+        if !reserve_watch_read!(kb, source; day = today())
             if !(id in deferred)
                 record([local_id])
                 push!(records, local_id)

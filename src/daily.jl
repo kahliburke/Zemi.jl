@@ -70,8 +70,12 @@ into the knowledge base or not; see [`take_watched!`](@ref)) and the library's p
 not read, those the landscape places nearest the focus areas first, leaving out papers picked before. `(; id, title, abstract, source, why, relevance)`, `relevance`
 the judge's rating of a new paper (`nothing` for one from the library).
 """
-function daily_candidates(kb::KB; new::Integer = 8, library::Integer = 5)
+function daily_candidates(kb::KB; automatic::Bool = false, new::Integer = 8, library::Integer = 5)
     picked = Set(r.id for r in query(kb, "SELECT doc_id AS id FROM daily"))
+    if automatic
+        union!(picked, (r.doc_id for r in query(kb, """SELECT doc_id FROM watch WHERE taken = 'deferred'
+            OR EXISTS (SELECT 1 FROM json_each(watch.origins) WHERE value = ?)""", (MISSING_ORIGIN,))))
+    end
     out = Any[(; id = r.id, title = r.title, abstract = r.abstract, source = "new", why = coalesce(r.reason, ""),
                  relevance = Int(r.relevance))
            for r in query(kb, """SELECT doc_id AS id, title, abstract, reason, relevance FROM watch
@@ -222,7 +226,7 @@ function start_daily(kb::KB; automatic::Bool = false, another::Bool = false, aga
         report!(job, "judging the new papers")
         judge_watched!(kb)
         report!(job, "picking the paper of the day")
-        cands = daily_candidates(kb)
+        cands = daily_candidates(kb; automatic)
         automatic && isempty(cands) && return "No eligible paper of the day."
         automatic && !reserve_watch_read!(kb, "daily") && return "Automatic reading budget reached."
         p = pick_daily!(kb; day, cands)
