@@ -1157,3 +1157,25 @@ end
         close(kb)
     end
 end
+
+@zset "group citation sources exclude personal originals" begin
+    sh = shared_config(sign_up = :open, default_role = "Learner")
+    kb = open_kb(temp_config(shared = sh, layers = Layer[]))
+    K.ensure_roles!(kb)
+    uid = K.sign_in!(kb, sh, "Campus", "reader@example.org"; email = "reader@example.org", verified = true)
+    ids = ["2401.00001", "2401.00002", "2401.00003"]
+    add_papers!(kb, ids)
+    K.hold_document!(kb, ids[2], uid)
+    K.execute!(kb, "UPDATE papers SET access = 'private' WHERE doc_id = ?", (ids[3],))
+    for id in ids
+        pid = K.paper_id(kb, id)
+        K.execute!(kb, "INSERT INTO references_fetched (paper_id, source, fetched_at, count) VALUES (?, 's2', ?, 1)", (pid, K.now_iso()))
+        K.execute!(kb, """INSERT INTO fetched_references (paper_id, ord, doi, title, authors, year)
+                           VALUES (?, 1, '10.1234/reef', 'Reef', '[]', 2020)""", (pid,))
+    end
+    @test K.watch_library_dois(kb) == ["10.48550/arxiv.2401.00001"]
+    @test length(only(K.cited_works(kb; min_cited = 2)).cited_by) == 2
+    @test isempty(K.cited_works(kb; min_cited = 2, group_only = true))
+    @test only(K.cited_works(kb; min_cited = 1, group_only = true)).cited_by == [ids[1]]
+    close(kb)
+end
