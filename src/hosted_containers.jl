@@ -86,9 +86,11 @@ and restarted with the machine, or `:setup`, building its environment once.
 function hub_docker_args(s::SlateConfig, project::AbstractString, task::Symbol)
     hc, p = s.containers, uppercase(String(project))
     box, port, name, uid = hub_box(hc, p), hub_port(s, p), hub_container_name(hc, p), hc.uid
+    size = hub_size(hc, p)
     limits = ["--user", "$uid:$uid", "--read-only", "--tmpfs", "/tmp:rw,size=2g,mode=1777", "--cap-drop", "ALL",
               "--security-opt", "no-new-privileges", "--pids-limit", string(hc.pids),
-              "--memory", hc.memory, "--memory-swap", hc.memory, "--cpus", string(hc.cpus)]
+              "--memory", size.memory, "--memory-swap", size.memory]
+    size.cpus > 0 && append!(limits, ["--cpus", string(size.cpus)])
     env = ["-e", "JULIA_DEPOT_PATH=/depot", "-e", "JULIA_PROJECT=/env", "-e", "HOME=/home/slate",
            "-e", "KAIMONSLATE_HOME=/home/slate/.kaimonslate", "-e", "KAIMON_CACHE_DIR=/home/slate/.cache/kaimon"]
     mounts = ["-v", "$(hc.kaimon):/src/Kaimon:ro", "-v", "$(hc.slate):/src/KaimonSlate.jl:ro", "-v", "$HUB_SCRIPTS:/scripts:ro",

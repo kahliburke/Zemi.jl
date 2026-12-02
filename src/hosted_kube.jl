@@ -74,11 +74,12 @@ hub_labels(hc::HubContainers, project::AbstractString; setup::Bool = false) =
 
 The pod `project`'s hub runs in (`task` `:hub`), or its environment is built in (`:setup`): its own
 project's folders from the boxes' claim, the image's root read-only, no capabilities, no service
-account token, at most `memory` and `cpus`, as the knowledge base's user.
+account token, given its project's `memory_request` and `cpus_request` and at most its `memory` and
+`cpus` (see `hub_size`), as the knowledge base's user.
 """
 function hub_pod_spec(s::SlateConfig, project::AbstractString, task::Symbol)
     hc, c, p = s.containers, s.containers.cluster, uppercase(String(project))
-    uid = hub_uid(hc)
+    uid, size = hub_uid(hc), hub_size(hc, p)
     box(at, folder) = Dict("name" => "boxes", "mountPath" => at, "subPath" => lowercase(p) * "/" * folder)
     env = [Dict("name" => k, "value" => v) for (k, v) in ("JULIA_DEPOT_PATH" => "/depot", "JULIA_PROJECT" => "/env",
            "HOME" => "/home/slate", "KAIMONSLATE_HOME" => "/home/slate/.kaimonslate", "KAIMON_CACHE_DIR" => "/home/slate/.cache/kaimon")]
@@ -91,8 +92,10 @@ function hub_pod_spec(s::SlateConfig, project::AbstractString, task::Symbol)
         # The user on the container: some clusters' admission takes it off a workload's pod-wide settings.
         "securityContext" => Dict("runAsUser" => uid, "runAsGroup" => uid, "allowPrivilegeEscalation" => false,
                                   "readOnlyRootFilesystem" => true, "capabilities" => Dict("drop" => ["ALL"])),
-        "resources" => Dict("requests" => Dict("cpu" => "250m", "memory" => "1Gi"),
-                            "limits" => Dict("cpu" => string(hc.cpus), "memory" => kube_memory(hc.memory))))
+        "resources" => Dict("requests" => Dict("cpu" => string(size.cpus_request), "memory" => kube_memory(size.memory_request)),
+                            # No CPU limit with cpus 0: the pod uses what of the node's CPU is free.
+                            "limits" => size.cpus > 0 ? Dict("cpu" => string(size.cpus), "memory" => kube_memory(size.memory)) :
+                                                        Dict("memory" => kube_memory(size.memory))))
     if task === :hub
         host = slate_host(s, p)
         append!(env, [Dict("name" => k, "value" => v) for (k, v) in ("KAIMONSLATE_HOSTED_CHECK" => "https://$host/.zemi/check",

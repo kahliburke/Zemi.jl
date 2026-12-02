@@ -617,11 +617,16 @@ opens its notebooks, and stops it once no one has had a page of it open, and not
 for `idle_minutes`. `boxes` holds each project's environment, package depot, home and notebooks, in
 `<boxes>/<project>`; `kaimon` and `slate` are the Kaimon and Kaimon Slate sources the hub runs,
 mounted read-only. `name` names the containers, with `{project}` in it. Each container runs `image`
-(by default the knowledge base's own, built from `src/hosted/Dockerfile`: Julia and Chromium) as `uid`, with at most `memory`, `cpus` and `pids`, and listens on the port of its project's address
+(by default the knowledge base's own, built from `src/hosted/Dockerfile`: Julia and Chromium) as `uid`, with at most `memory`, `cpus` (`0` for no limit) and `pids`, and listens on the port of its project's address
 in `hubs`, on this machine alone.
 
 With `[slate.hosted.containers.kubernetes]` ([`HubCluster`](@ref)) the hubs are pods in a Kubernetes
-namespace instead, made from `image`, which then carries Kaimon and Kaimon Slate itself.
+namespace instead, made from `image`, which then carries Kaimon and Kaimon Slate itself. Each pod is
+given `memory_request` and `cpus_request`, what the cluster sets aside for it, and grows as it needs to
+up to `memory` and `cpus`.
+
+`[slate.hosted.containers.projects.<KEY>]` gives a project other `memory`, `cpus`, `memory_request` or
+`cpus_request` than the rest, used from its hub's next start.
 """
 Base.@kwdef struct HubContainers
     boxes::String = ""
@@ -631,10 +636,21 @@ Base.@kwdef struct HubContainers
     name::String = "zemi-slate-{project}"
     memory::String = "6g"
     cpus::Float64 = 6.0
+    memory_request::String = "4g"
+    cpus_request::Float64 = 1.0
     pids::Int = 1024
     uid::Int = 2101
     idle_minutes::Float64 = 30.0
+    projects::Dict{String,Dict{String,Any}} = Dict{String,Dict{String,Any}}()
     cluster::Union{Nothing,HubCluster} = nothing
+end
+
+"The sizes `project`'s hub runs with: `(; memory, cpus, memory_request, cpus_request)`, its own where it has them."
+function hub_size(hc::HubContainers, project::AbstractString)
+    own = get(hc.projects, uppercase(String(project)), Dict{String,Any}())
+    return (; memory = lowercase(string(get(own, "memory", hc.memory))), cpus = Float64(get(own, "cpus", hc.cpus)),
+              memory_request = lowercase(string(get(own, "memory_request", hc.memory_request))),
+              cpus_request = Float64(get(own, "cpus_request", hc.cpus_request)))
 end
 
 """
@@ -692,8 +708,12 @@ function hub_containers_config(t::AbstractDict; path = expand_home)
     return HubContainers(; boxes = dir("boxes"), kaimon = dir("kaimon"), slate = dir("slate"),
         image = String(get(t, "image", d.image)), name = String(get(t, "name", d.name)),
         memory = lowercase(string(get(t, "memory", d.memory))), cpus = Float64(get(t, "cpus", d.cpus)),
+        memory_request = lowercase(string(get(t, "memory_request", d.memory_request))),
+        cpus_request = Float64(get(t, "cpus_request", d.cpus_request)),
         pids = Int(get(t, "pids", d.pids)), uid = Int(get(t, "uid", d.uid)),
         idle_minutes = Float64(get(t, "idle_minutes", d.idle_minutes)),
+        projects = Dict{String,Dict{String,Any}}(uppercase(strip(String(p))) => Dict{String,Any}(String(k) => v for (k, v) in s)
+                                                 for (p, s) in get(t, "projects", Dict())),
         cluster = haskey(t, "kubernetes") ? hub_cluster_config(t["kubernetes"]; path) : nothing)
 end
 
@@ -1195,9 +1215,23 @@ function validate(c::Config)
                 end
                 0 < cl.port < 65536 || error("$sec port must be a port number; got $(cl.port)")
             end
-            occursin(r"^\d+[kmg]?$", hc.memory) || error("[slate.hosted.containers] memory is like \"6g\"; got $(repr(hc.memory))")
-            (hc.cpus > 0 && hc.pids > 0 && hc.uid > 0 && hc.idle_minutes >= 0) ||
-                error("[slate.hosted.containers] cpus, pids and uid must be more than 0, and idle_minutes not negative")
+            for (p, own) in hc.projects
+                p in sl.projects || error("[slate.hosted.containers.projects] names $p, which is not one of [slate.hosted] projects")
+                for k in keys(own)
+                    k in ("memory", "cpus", "memory_request", "cpus_request") ||
+                        error("[slate.hosted.containers.projects.$p] sets memory, cpus, memory_request and cpus_request; got $k")
+                end
+            end
+            for p in ("", sl.projects...)
+                at = isempty(p) ? "[slate.hosted.containers]" : "[slate.hosted.containers.projects.$p]"
+                z = isempty(p) ? (; hc.memory, hc.cpus, hc.memory_request, hc.cpus_request) : hub_size(hc, p)
+                for (k, v) in ("memory" => z.memory, "memory_request" => z.memory_request)
+                    occursin(r"^\d+[kmg]?$", v) || error("$at $k is like \"6g\"; got $(repr(v))")
+                end
+                (z.cpus >= 0 && z.cpus_request > 0) || error("$at cpus must not be negative (0 for no limit), and cpus_request must be more than 0")
+            end
+            (hc.pids > 0 && hc.uid > 0 && hc.idle_minutes >= 0) ||
+                error("[slate.hosted.containers] pids and uid must be more than 0, and idle_minutes not negative")
             for p in sl.projects
                 hub_port(sl, p) === nothing &&
                     error("[slate.hosted.containers] $p's hub needs an address on this machine in hubs, like http://127.0.0.1:8795")

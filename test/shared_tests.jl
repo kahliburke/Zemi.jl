@@ -3991,6 +3991,16 @@ end
     @test c["securityContext"]["runAsUser"] == c["securityContext"]["runAsGroup"] == Int(K._my_uid())
     @test c["securityContext"]["readOnlyRootFilesystem"] && c["securityContext"]["capabilities"]["drop"] == ["ALL"]
     @test c["resources"]["limits"] == Dict("cpu" => "2.0", "memory" => "4Gi")
+    @test c["resources"]["requests"] == Dict("cpu" => "1.0", "memory" => "4Gi")
+    # A project of its own size: more memory, and no CPU limit, so it uses what of the node's CPU is free.
+    big = K.SlateConfig(; slate.host, slate.projects, slate.hubs, slate.secret,
+        containers = K.HubContainers(; boxes, hc.image, memory = "4g", cpus = 2, cluster = hc.cluster,
+                                     projects = Dict("RF" => Dict{String,Any}("memory" => "16g", "cpus" => 0, "cpus_request" => 2))))
+    r = only(K.hub_objects(big, "RF").deployment["spec"]["template"]["spec"]["containers"])["resources"]
+    @test r["limits"] == Dict("memory" => "16Gi") && r["requests"] == Dict("cpu" => "2.0", "memory" => "4Gi")
+    @test K.validate(Config(; slate = big)) isa Config
+    @test bad(K.HubContainers(; boxes, hc.image, cluster = hc.cluster, projects = Dict("XX" => Dict{String,Any}("memory" => "1g"))))
+    @test bad(K.HubContainers(; boxes, hc.image, cluster = hc.cluster, projects = Dict("RF" => Dict{String,Any}("disk" => "1g"))))
     env = Dict(e["name"] => e["value"] for e in c["env"])
     @test env["HUB_PROJECT"] == "RF" && env["HUB_PORT"] == "8795" && env["KAIMONSLATE_HOSTED_CHECK"] == "https://rf.slate.kb.example.org/.zemi/check"
     @test !any(e -> occursin(K.slate_hub_secret(slate, "RF"), e["value"]), c["env"])
