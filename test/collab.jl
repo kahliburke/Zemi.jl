@@ -847,6 +847,8 @@ end
     @test bad(K.HubContainers(; boxes, hc.image, cluster = hc.cluster, projects = Dict("RF" => Dict{String,Any}("disk" => "1g"))))
     env = Dict(e["name"] => e["value"] for e in c["env"])
     @test env["HUB_PROJECT"] == "RF" && env["HUB_PORT"] == "8795" && env["KAIMONSLATE_HOSTED_CHECK"] == "https://rf.slate.kb.example.org/.zemi/check"
+    # It takes requests for its host, and for its Service's name, by which the knowledge base asks it.
+    @test env["KAIMONSLATE_ALLOWED_HOSTS"] == "rf.slate.kb.example.org,zemi-slate-rf"
     @test !any(e -> occursin(K.slate_hub_secret(slate, "RF"), e["value"]), c["env"])
     @test c["envFrom"] == [Dict("secretRef" => Dict("name" => "zemi-slate-rf-secret"))]
     @test o.secret["stringData"]["KAIMONSLATE_HOSTED_SECRET"] == K.slate_hub_secret(slate, "RF")

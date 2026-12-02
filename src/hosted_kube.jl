@@ -101,7 +101,9 @@ function hub_pod_spec(s::SlateConfig, project::AbstractString, task::Symbol)
     if task === :hub
         host = slate_host(s, p)
         append!(env, [Dict("name" => k, "value" => v) for (k, v) in ("KAIMONSLATE_HOSTED_CHECK" => "https://$host/.zemi/check",
-                      "KAIMONSLATE_ALLOWED_HOSTS" => host, "HUB_PORT" => string(c.port), "HUB_PROJECT" => p,
+                      # Its Service's name too, by which the knowledge base asks it (see `hubs`).
+                      "KAIMONSLATE_ALLOWED_HOSTS" => host * "," * hub_container_name(hc, p),
+                      "HUB_PORT" => string(c.port), "HUB_PROJECT" => p,
                       "KAIMONSLATE_JOIN_DIR" => "/notebooks/$p/rooms")])
         container["envFrom"] = [Dict("secretRef" => Dict("name" => hub_container_name(hc, p) * "-secret"))]
         container["ports"] = [Dict("name" => "hub", "containerPort" => c.port)]
