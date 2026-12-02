@@ -1570,7 +1570,7 @@ watch(query, q => {
       order.value = found.map((h: any) => h.id)
       at = -1
       if (steered) return
-      if (order.value.length) { next(1, false); return }   // the best match, its card open, at the zoom the view has
+      if (order.value.length) { next(); return }           // the best match, its card open
       // Nothing found: the selected document set down, the view as it was.
       if (selected.value) selected.value = null
     } catch { /* left as it was */ } finally {
@@ -1593,13 +1593,15 @@ function titleSearch(q: string) {
 const topHits = computed(() => order.value.slice(0, 8).map(id => ({ node: byId.value.get(id)!, strength: hits.value.get(id) ?? 0 }))
                                           .filter(h => h.node))
 // A match picked from the list: the search no longer moves to its best.
-function pickHit(n: Node) { steered = true; go(n) }
+function pickHit(n: Node) { steered = true; go(n, true, false) }
 // The card closed: its search's matches listed again, and not moved to.
 function closeCard() { steered = true; selected.value = null }
-function next(step = 1, zoomIn = true) {
+// A search's matches, one after another, at the zoom the view has: zoomed out, where each lies in the
+// whole map stays in sight.
+function next(step = 1) {
   if (!order.value.length) return
   at = (at + step + order.value.length) % order.value.length
-  go(byId.value.get(order.value[at])!, true, zoomIn)
+  go(byId.value.get(order.value[at])!, true, false)
 }
 
 // Drifting: from where one is to its nearest not yet seen (within the part of the colour scale shown),
