@@ -1407,6 +1407,7 @@ const trail: Node[] = []
 let lastClick = { id: '', at: 0 }
 
 function clicked(n: GNode, e?: MouseEvent) {
+  steered = true
   const now = Date.now()
   if (lastClick.id === n.id && now - lastClick.at < 350) { open(n); return }
   lastClick = { id: n.id, at: now }
@@ -1453,7 +1454,7 @@ function released(e: PointerEvent) {
   if (!from || e.button !== 0 || Math.hypot(e.clientX - from.x, e.clientY - from.y) > 6) return
   const n = drawnView === '2d' ? nodeAt(e) : discAt(e)
   if (n) clicked(n, e)
-  else { selected.value = null; litRow.value = null }
+  else { steered = true; selected.value = null; litRow.value = null }   // a search's matches listed again
 }
 // The space's disc under the pointer: the nearest the camera of those whose disc covers it on screen.
 function discAt(e: PointerEvent): GNode | null {
@@ -1544,17 +1545,19 @@ const query = ref('')
 const order = ref<string[]>([])
 let at = -1
 let searchTimer: ReturnType<typeof setTimeout> | undefined
-// The search running (shown in the field), whether the last one found nothing, and an Enter pressed
-// before its matches came, which goes to the best of them when they do. Only the newest search answers.
+// The search running (shown in the field), and whether the last one found nothing. Its matches, when they
+// come, go to the best of them, unless Tab or a click has picked one since the search was typed. Only the
+// newest search answers.
 const searching = ref(false)
 const nothingFound = ref(false)
-let goWhenFound = false
+let steered = false
 let searchSeq = 0
 watch(query, q => {
   clearTimeout(searchTimer)
   const mine = ++searchSeq
   nothingFound.value = false
-  if (!q.trim()) { hits.value = new Map(); order.value = []; searching.value = false; goWhenFound = false; return }
+  steered = false
+  if (!q.trim()) { hits.value = new Map(); order.value = []; searching.value = false; return }
   searching.value = true
   searchTimer = setTimeout(async () => {
     try {
@@ -1566,14 +1569,12 @@ watch(query, q => {
       hits.value = new Map(found.map((h: any) => [h.id, Math.max(0.25, h.score / top)]))
       order.value = found.map((h: any) => h.id)
       at = -1
-      // A new search shows its matches: the selected document set down, the view moving to take them in.
+      if (steered) return
+      if (order.value.length) { next(); return }           // the best match, its card open
+      // Nothing found: the selected document set down, the view as it was.
       if (selected.value) selected.value = null
-      await nextTick()                                     // the matches' list drawn, so the view frames beside it
-      const shown = new Set(order.value.slice(0, 12))
-      frameNodes((graph?.graphData().nodes ?? []).filter((n: GNode) => shown.has(n.id) && placed(n)), 0.9)
-      if (goWhenFound && order.value.length) { goWhenFound = false; next() }
     } catch { /* left as it was */ } finally {
-      if (mine === searchSeq) { searching.value = false; goWhenFound = false }
+      if (mine === searchSeq) searching.value = false
     }
   }, 350)
 })
@@ -1591,6 +1592,10 @@ function titleSearch(q: string) {
 // A search's best matches, listed while none is selected.
 const topHits = computed(() => order.value.slice(0, 8).map(id => ({ node: byId.value.get(id)!, strength: hits.value.get(id) ?? 0 }))
                                           .filter(h => h.node))
+// A match picked from the list: the search no longer moves to its best.
+function pickHit(n: Node) { steered = true; go(n) }
+// The card closed: its search's matches listed again, and not moved to.
+function closeCard() { steered = true; selected.value = null }
 function next(step = 1) {
   if (!order.value.length) return
   at = (at + step + order.value.length) % order.value.length
@@ -1684,9 +1689,9 @@ async function copyTrail() {
 
 function key(e: KeyboardEvent) {
   const typing = (e.target as HTMLElement)?.closest?.('input, textarea')
-  if (e.key === 'Enter' && typing && searching.value) { e.preventDefault(); goWhenFound = true }
+  if (e.key === 'Enter' && typing && searching.value) e.preventDefault()     // its matches go to the best when they come
   else if (e.key === 'Enter' && typing && order.value.length) { e.preventDefault(); at = -1; next() }
-  else if (e.key === 'Tab' && order.value.length && (typing || !e.target || e.target === document.body)) { e.preventDefault(); next(e.shiftKey ? -1 : 1) }
+  else if (e.key === 'Tab' && order.value.length && (typing || !e.target || e.target === document.body)) { e.preventDefault(); steered = true; next(e.shiftKey ? -1 : 1) }
   if (typing) return
   if (e.key === 'Backspace') { e.preventDefault(); back() }
   else if ((e.key === 'f' || e.key === 'F') && view.value === '3d') fly.value = !fly.value
@@ -1846,12 +1851,12 @@ const linkedSelected = computed(() => linksOf.value.get(selected.value?.id ?? ''
       <KBExploreCard v-if="selected" :node="selected" :detail="detail" :render="render" :colour="colour(selected)"
                      :cluster="clusterName(selected.cluster)" :linked="linkedSelected" :nearest="nearSelected" :in-range="inRangeNote"
                      :can-go-back="trail.length > 0" :short="driftTrail.length > 1"
-                     @close="selected = null" @back="back" @open="open(selected!)" @cite="copyCitation(selected!)" @copy-view="copyView(selected!)"
+                     @close="closeCard" @back="back" @open="open(selected!)" @cite="copyCitation(selected!)" @copy-view="copyView(selected!)"
                      @go="go" />
 
 
       <KBExploreHits v-if="!selected && query.trim() && topHits.length" :query="query.trim()" :hits="topHits" :total="order.length"
-                     :can-map="!subset && !offline" @go="go" @map="mapSet('q:' + query.trim())" />
+                     :can-map="!subset && !offline" @go="pickHit" @map="mapSet('q:' + query.trim())" />
       <KBExploreTrail v-if="driftTrail.length > 1" :steps="driftTrail" :here="selected?.id" :can-map="!subset.startsWith('docs:') && !offline"
                       @clear="driftTrail = []" @go="go" @copy="copyTrail" @map="mapDrift" />
 
