@@ -1544,13 +1544,24 @@ const query = ref('')
 const order = ref<string[]>([])
 let at = -1
 let searchTimer: ReturnType<typeof setTimeout> | undefined
+// The search running (shown in the field), whether the last one found nothing, and an Enter pressed
+// before its matches came, which goes to the best of them when they do. Only the newest search answers.
+const searching = ref(false)
+const nothingFound = ref(false)
+let goWhenFound = false
+let searchSeq = 0
 watch(query, q => {
   clearTimeout(searchTimer)
-  if (!q.trim()) { hits.value = new Map(); order.value = []; return }
+  const mine = ++searchSeq
+  nothingFound.value = false
+  if (!q.trim()) { hits.value = new Map(); order.value = []; searching.value = false; goWhenFound = false; return }
+  searching.value = true
   searchTimer = setTimeout(async () => {
     try {
       const got = offline.value ? titleSearch(q) : await getJSON(`/api/search?q=${encodeURIComponent(q)}&limit=25`)
+      if (mine !== searchSeq) return
       const found = (got.hits ?? []).filter((h: any) => byId.value.has(h.id))
+      nothingFound.value = !found.length
       const top = found[0]?.score || 1
       hits.value = new Map(found.map((h: any) => [h.id, Math.max(0.25, h.score / top)]))
       order.value = found.map((h: any) => h.id)
@@ -1560,7 +1571,10 @@ watch(query, q => {
       await nextTick()                                     // the matches' list drawn, so the view frames beside it
       const shown = new Set(order.value.slice(0, 12))
       frameNodes((graph?.graphData().nodes ?? []).filter((n: GNode) => shown.has(n.id) && placed(n)), 0.9)
-    } catch { /* left as it was */ }
+      if (goWhenFound && order.value.length) { goWhenFound = false; next() }
+    } catch { /* left as it was */ } finally {
+      if (mine === searchSeq) { searching.value = false; goWhenFound = false }
+    }
   }, 350)
 })
 // On a static copy, the documents whose titles have the most of the search's words, as Zemi's search answers.
@@ -1670,7 +1684,8 @@ async function copyTrail() {
 
 function key(e: KeyboardEvent) {
   const typing = (e.target as HTMLElement)?.closest?.('input, textarea')
-  if (e.key === 'Enter' && typing && order.value.length) { e.preventDefault(); at = -1; next() }
+  if (e.key === 'Enter' && typing && searching.value) { e.preventDefault(); goWhenFound = true }
+  else if (e.key === 'Enter' && typing && order.value.length) { e.preventDefault(); at = -1; next() }
   else if (e.key === 'Tab' && order.value.length && (typing || !e.target || e.target === document.body)) { e.preventDefault(); next(e.shiftKey ? -1 : 1) }
   if (typing) return
   if (e.key === 'Backspace') { e.preventDefault(); back() }
@@ -1781,7 +1796,12 @@ const linkedSelected = computed(() => linksOf.value.get(selected.value?.id ?? ''
 
       <div ref="bar" class="kbx-bar">
         <KBExploreCrumbs v-if="subset" v-model:size="setSize" :set="data?.set" @leave="leaveSet" @map="mapSet" @resize="load()" />
-        <input v-model="query" type="search" class="kb-field kbx-search" placeholder="Search the map… (Enter to go, Tab for the next)" />
+        <span class="kbx-search-box">
+          <input v-model="query" type="search" class="kb-field kbx-search" placeholder="Search the map… (Enter to go, Tab for the next)"
+                 :class="{ 'with-state': searching || nothingFound }" :aria-busy="searching" />
+          <span v-if="searching" class="kbx-search-state" role="status"><span class="kbx-spinner" aria-hidden="true"></span>Searching…</span>
+          <span v-else-if="nothingFound" class="kbx-search-state" role="status">No matches</span>
+        </span>
         <button v-if="query.trim() && order.length && !offline" class="kbx-btn" title="Lay out the documents this search finds as a map of their own"
                 @click="mapSet('q:' + query.trim())">Map these</button>
         <div class="kbx-seg" role="group" aria-label="View">

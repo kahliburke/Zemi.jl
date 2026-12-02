@@ -31,7 +31,16 @@ html.kbx-takeover .VPFooter { display: none; }
   padding: 4px 8px; border: 1px solid var(--vp-c-divider); border-radius: 6px; background: var(--vp-c-bg-elv); box-shadow: var(--vp-shadow-2);
   color: var(--vp-c-text-1); font-size: 12px; line-height: 1.35; text-align: left; white-space: normal; pointer-events: none; }
 .kbx-pick { font-size: 12px; padding: 2px 6px; }
-.kbx-search { flex: 1 1 18rem; max-width: 30rem; background: var(--vp-c-bg); }
+.kbx-search-box { position: relative; display: flex; flex: 1 1 18rem; max-width: 30rem; }
+.kbx-search { flex: 1; min-width: 0; background: var(--vp-c-bg); }
+.kbx-search.with-state { padding-right: 7rem; }
+/* What the search is doing, inside the field at its right: running, or found nothing. */
+.kbx-search-state { position: absolute; right: 10px; top: 50%; transform: translateY(-50%); display: inline-flex; align-items: center; gap: 6px;
+                    font-size: 12px; color: var(--vp-c-text-2); pointer-events: none; white-space: nowrap; }
+.kbx-spinner { width: 12px; height: 12px; border-radius: 50%; border: 2px solid var(--vp-c-divider); border-top-color: var(--vp-c-brand-1);
+               animation: kbx-spin 0.8s linear infinite; }
+@keyframes kbx-spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { .kbx-spinner { animation-duration: 2.4s; } }
 .kbx-seg { display: inline-flex; border: 1px solid var(--vp-c-divider); border-radius: 8px; overflow: hidden; background: var(--vp-c-bg); }
 .kbx-seg button { padding: 4px 12px; font-size: 13px; color: var(--vp-c-text-2); }
 .kbx-seg button.on { background: var(--vp-c-brand-soft); color: var(--vp-c-text-1); font-weight: 600; }
