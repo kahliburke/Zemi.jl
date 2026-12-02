@@ -1028,3 +1028,79 @@ end
         close(kb)
     end
 end
+
+@zset "personal RSS and Atom feeds" begin
+    sh = shared_config(sign_up = :open, default_role = "Learner")
+    kb = open_kb(temp_config(shared = sh, layers = Layer[]))
+    K.ensure_roles!(kb)
+    user(email) = K.sign_in!(kb, sh, "Campus", email; email, verified = true)
+    ada, bea = user("ada@example.org"), user("bea@example.org")
+    caller(u) = K.session_caller(kb, K.start_session!(kb, u, sh))
+    a, b = caller(ada), caller(bea)
+    url = "https://journal.example.org/feed"
+    rss = """<rss xmlns:dc="urn:dc"><channel><item><title>Field notes</title><guid>article-1</guid>
+        <link>https://journal.example.org/field-notes</link><dc:creator>A. Example</dc:creator>
+        <description>From the field.</description></item></channel></rss>"""
+    atom = """<feed xmlns="http://www.w3.org/2005/Atom"><entry><id>tag:example.org,2026:7</id>
+        <title>New work</title><link href="/works/7"/><published>2026-11-27T12:00:00Z</published></entry></feed>"""
+    request(c, path, body) = K.handle(kb, K.HTTP.Request("POST", path, ["Content-Type" => "application/json"], K.JSON.json(body)), c)
+    poll(fetch) = (r = K.SourceRun(kb, K.registered_source("feeds")); K.poll_personal_feeds(r; fetch); r)
+    due() = K.execute!(kb, "UPDATE personal_feeds SET checked = NULL")
+    saved = K.READ_PUT[]
+    K.READ_PUT[] = false
+    try
+        @test request(a, "/api/library/feeds", (; url)).status == 200
+        K.follow_feed!(kb, ada, url)
+        id = only(K.personal_feeds(kb, ada))["id"]
+        @test isempty(K.library_overview(kb, b)["feeds"])
+        @test request(b, "/api/library/feeds/$id/remove", (;)).status == 200
+        @test only(K.personal_feeds(kb, ada))["id"] == id
+        K.follow_feed!(kb, bea, url)
+        first_run = poll(u -> (; xml = rss, url = u))
+        @test first_run.added == 2 && isempty(first_run.touched)
+        mine, theirs = only(K.held_documents(kb, ada)), only(K.held_documents(kb, bea))
+        @test mine != theirs && K.document_visible(kb, a, mine) && !K.document_visible(kb, b, mine)
+        @test mine in K.closed_documents(kb) && theirs in K.closed_documents(kb)
+        @test poll(u -> error("already checked")).added == 0
+        due()
+        @test poll(u -> (; xml = rss, url = u)).skipped == 2
+        due()
+        revised = replace(rss, "</item>" => "<dc:identifier>doi:10.1234/field</dc:identifier></item>",
+                          "/field-notes" => "/updated-location")
+        @test poll(u -> (; xml = revised, url = u)).changed == 2
+        @test only(K.held_documents(kb, ada)) == mine && occursin("10.1234/field", K.JSON.json(K.record_document(kb, mine)))
+        @test_throws "No document" K.contribute_document!(kb, b, mine)
+        copyid = K.contribute_document!(kb, a, mine)
+        @test copyid != mine && K.document_visible(kb, b, copyid) && !K.document_visible(kb, b, mine)
+        K.unfollow_feed!(kb, ada, id)
+        @test isempty(K.personal_feeds(kb, ada)) && mine in K.held_documents(kb, ada)
+        due()
+        @test poll(u -> (; xml = atom, url = u)).added == 1
+        entry = only(K.feed_records(atom, url))
+        @test entry.url == "https://journal.example.org/works/7" && entry.date == K.Date(2026, 11, 27)
+        due()
+        poll(u -> error("unavailable"))
+        @test only(K.personal_feeds(kb, bea))["failed"]
+        # Unfollowing while an HTTP request is in flight discards its response.
+        due()
+        raced = poll() do u
+            K.unfollow_feed!(kb, bea, only(K.personal_feeds(kb, bea))["id"])
+            (; xml = replace(atom, "2026:7" => "2026:8"), url = u)
+        end
+        @test raced.added == 0
+        @test length(K.held_documents(kb, bea)) == 2
+        K.follow_feed!(kb, bea, url)
+        K.remove_library!(kb, bea)
+        @test isempty(K.personal_feeds(kb, bea)) && !ismissing(K.paper_id(kb, copyid))
+        @test K.scalar(kb, "SELECT count(*) FROM watch") == 0
+        @test_throws ErrorException K.feed_records("<!DOCTYPE rss><rss/>", url)
+        @test_throws ErrorException K.feed_url("file:///example")
+        @test_throws ErrorException K.feed_url("https://x@example.org/rss")
+        for ip in ("127.0.0.1", "10.0.0.1", "169.254.1.1", "::1", "fd00::1", "::ffff:127.0.0.1")
+            @test !K.feed_public(parse(K.Sockets.IPAddr, ip))
+        end
+    finally
+        K.READ_PUT[] = saved
+        close(kb)
+    end
+end
