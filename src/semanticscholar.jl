@@ -300,3 +300,28 @@ function fetched_text(r)
     who = isempty(names) ? "" : length(names) > 3 ? join(names[1:3], ", ") * " et al." : join(names, ", ")
     return join(filter(!isempty, [who * (ismissing(r.year) ? "" : " ($(r.year))"), strip(r.title)]), ". ")
 end
+
+function recommendation_seed(value)
+    value = strip(value)
+    occursin(r"^[a-fA-F0-9]{40}$", value) && return lowercase(value)
+    m = match(r"^CorpusId:(\d+)$"i, value)
+    m === nothing || return "CorpusId:" * m[1]
+    arxiv = parse_arxiv_id(value)
+    arxiv === nothing || return "ARXIV:" * arxiv.id
+    doi = parse_doi(value)
+    doi === nothing || return "DOI:" * doi
+    error("A recommendation seed must be a DOI, arXiv ID, CorpusId or Semantic Scholar paper ID")
+end
+
+function s2_recommendations(seeds; key, limit)
+    endpoint = "https://api.semanticscholar.org/recommendations/v1/papers/"
+    fields = "title,abstract,publicationDate,year,venue,authors,externalIds,url"
+    headers = ["Content-Type" => "application/json"]
+    isempty(key) || push!(headers, "x-api-key" => key)
+    body = JSON.json((; positivePaperIds = seeds.positive, negativePaperIds = seeds.negative))
+    response = with_retry("Semantic Scholar recommendations"; tries = 2, patience = 30, pause = 2.0) do
+        HTTP.post(endpoint, headers, body; query = ["fields" => fields, "limit" => string(limit)], retry = false,
+                  connect_timeout = 10, response_header_timeout = 30, read_idle_timeout = 30)
+    end
+    return JSON.parse(body_text(response.body))
+end

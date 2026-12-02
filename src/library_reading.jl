@@ -208,6 +208,7 @@ function library_overview(kb::KB, caller::Caller)
     return Dict("folders" => folders, "used" => library_usage(kb, space), "limit" => library_limit(kb.config),
                 "feeds" => caller.user_id === nothing ? nothing : personal_feeds(kb, caller.user_id),
                 "openalex_follows" => caller.user_id === nothing ? nothing : reading_settings(kb, caller.user_id, "openalex-follows"),
+                "recommendations" => caller.user_id === nothing ? nothing : reading_settings(kb, caller.user_id, "s2-recommendations"),
                 "reading" => being_read(space), "connections" => connections,
                 "this_machine" => space == "people/local" ? local_syncing() : nothing,
                 "person" => Dict("name" => caller_name(caller), "email" => caller.email))

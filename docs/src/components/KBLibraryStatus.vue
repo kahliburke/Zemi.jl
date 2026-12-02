@@ -22,7 +22,7 @@ type Connection = { id: number; name: string; created_at: string; last_used: str
 // base, zemi connect, or no one now), when it last looked, and each folder's state.
 type ThisMachine = { by: string; updated: string; paused: boolean; error: string; folders: { name: string; state: string; message: string }[] }
 type Feed = { id: number; url: string; checked: string | null; failed: boolean }
-type Library = { openalex_follows?: ReadingSettings | null; feeds?: Feed[] | null; folders: Folder[]; used: number; limit: number; reading: boolean; connections: Connection[]; this_machine: ThisMachine | null }
+type Library = { recommendations?: ReadingSettings | null; openalex_follows?: ReadingSettings | null; feeds?: Feed[] | null; folders: Folder[]; used: number; limit: number; reading: boolean; connections: Connection[]; this_machine: ThisMachine | null }
 
 const lib = ref<Library | null>(null)
 const error = ref('')
@@ -140,6 +140,11 @@ const unsettled = computed(() => (local.value?.folders ?? []).filter(f => f.stat
           label="OpenAlex author IDs, source IDs or ORCIDs (one per line)"
           hint="Your identifiers are sent to OpenAlex. New articles arrive in your documents. Clear the list to stop following."
           :settings="lib.openalex_follows" @saved="lib.openalex_follows = $event" />
+
+        <KBReadingSource v-if="lib.recommendations" source="s2-recommendations" heading="Recommended reading"
+          label="Example papers (one identifier per line)"
+          hint="Enter a DOI, arXiv ID, CorpusId or Semantic Scholar paper ID. Prefix an example with a hyphen (-) to avoid similar papers. Only these identifiers are sent to Semantic Scholar."
+          :settings="lib.recommendations" @saved="lib.recommendations = $event" />
 
         <template v-if="!shared">
           <h3>This machine</h3>

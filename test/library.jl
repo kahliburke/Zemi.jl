@@ -1157,3 +1157,48 @@ end
         close(kb)
     end
 end
+
+@zset "personal Semantic Scholar recommendations" begin
+    sh = shared_config(sign_up = :open, default_role = "Learner")
+    kb = open_kb(temp_config(shared = sh, layers = Layer[]))
+    K.ensure_roles!(kb)
+    user(email) = K.sign_in!(kb, sh, "Campus", email; email, verified = true)
+    ada, bea = user("ada@example.org"), user("bea@example.org")
+    caller(u) = K.session_caller(kb, K.start_session!(kb, u, sh))
+    a, b = caller(ada), caller(bea)
+    source = "s2-recommendations"
+    save(c, selection) = K.handle(kb, K.HTTP.Request("POST", "/api/library/reading/$source",
+        ["Content-Type" => "application/json"], K.JSON.json((; selection, user_id = ada))), c)
+    requests = []
+    function post(seeds; key, limit)
+        push!(requests, seeds)
+        @test limit == 10
+        Dict("recommendedPapers" => [Dict("paperId" => repeat("a", 40), "title" => "Field report")])
+    end
+    fetch(c, values, stop) = K.personal_recommendations(c, values, stop; post)
+    poll() = (r = K.SourceRun(kb, K.registered_source(source)); K.poll_personal_reading(r, fetch); r)
+    saved = K.READ_PUT[]
+    K.READ_PUT[] = false
+    try
+        @test save(a, ["2401.00001", "-10.1234/reef"]).status == 200
+        @test isempty(K.library_overview(kb, b)["recommendations"].selection)
+        @test save(b, ["CorpusId:1234"]).status == 200
+        @test_throws ErrorException K.recommendation_selection(["-CorpusId:1234"])
+        @test_throws ErrorException K.recommendation_selection(["2401.00001", "-ARXIV:2401.00001"])
+        @test_throws ErrorException K.recommendation_selection(["an arbitrary title"])
+        first_run = poll()
+        @test first_run.added == 2 && isempty(first_run.touched)
+        @test requests == [(; positive = ["ARXIV:2401.00001"], negative = ["DOI:10.1234/reef"]),
+                           (; positive = ["CorpusId:1234"], negative = String[])]
+        mine = only(K.held_documents(kb, ada))
+        @test only(K.held_documents(kb, bea)) != mine && !K.document_visible(kb, b, mine)
+        K.execute!(kb, "UPDATE personal_reading_sources SET checked = NULL")
+        @test poll().skipped == 2
+        @test save(a, []).status == 200
+        @test isempty(K.reading_settings(kb, ada, source).selection) && mine in K.held_documents(kb, ada)
+        @test K.scalar(kb, "SELECT count(*) FROM watch") == 0
+    finally
+        K.READ_PUT[] = saved
+        close(kb)
+    end
+end

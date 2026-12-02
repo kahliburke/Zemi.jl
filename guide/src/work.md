@@ -617,3 +617,14 @@ per selection published in the past 14 days. Results include works without a
 DOI. They arrive in **Documents → my library**. Use **Contribute** on a work
 to give the group a copy. Clearing the selection stops polling and keeps the
 documents you already received.
+
+### Recommended reading
+
+In **Your library → Recommended reading**, enter examples you want more papers
+like, one identifier per line. Use a DOI, an arXiv identifier, a Semantic
+Scholar paper ID, or `CorpusId:12345`. Prefix an example with `-` to avoid
+similar work. Zemi sends your selected identifiers to Semantic Scholar and
+checks for up to ten suggestions daily. Clear the list to stop. Suggestions
+are private documents, including recommendations with no DOI or arXiv ID.
+Use **Contribute** to give the group a copy. Personal recommendations use no
+group watch reads.
