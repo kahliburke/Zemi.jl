@@ -65,6 +65,8 @@ end
 function embed_documents!(kb::KB, l::Layer, coll::AbstractString, docs::Dict{String,Tuple{Int,String}}, ours::Function, owner::String)
     hash(text) = bytes2hex(sha1(text))
     have = Dict(String(r.key) => String(r.hash) for r in query(kb, "SELECT key, hash FROM task_vectors") if ours(String(r.key)))
+    # A collection Qdrant lost, or that holds fewer points than were embedded into it, is made again whole.
+    isempty(have) || something(Qdrant.point_count(coll), 0) >= length(have) || empty!(have)
     todo = [k for (k, (_, text)) in docs if get(have, k, "") != hash(text)]
     gone = [k for k in keys(have) if !haskey(docs, k)]
     for batch in Iterators.partition(todo, 128)

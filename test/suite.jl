@@ -8109,6 +8109,13 @@ end
         @test back.restored == ["chunk-t"] && back.filled.layers == ["chunk-t"] && back.filled.units == m && embedded[] - before == m
         @test length(colls[coll]) == n + m && isempty(K.missing_vectors(kb))
         @test isempty(K.bring_back_vectors!(kb).restored) && embedded[] - before == m          # nothing missing, nothing done
+        # The tasks' and findings' vectors, which no snapshot holds, are embedded again whole once Qdrant lost them.
+        docs = Dict("t:1" => (1, "Count the corals"), "e:2" => (1, "Counted forty on the reef"))
+        tcoll = "zemi_test_tasks_chunk-t"
+        @test K.embed_documents!(kb, layer, tcoll, docs, k -> true, "task") == 2
+        @test K.embed_documents!(kb, layer, tcoll, docs, k -> true, "task") == 0
+        delete!(colls, tcoll)
+        @test K.embed_documents!(kb, layer, tcoll, docs, k -> true, "task") == 2 && length(colls[tcoll]) == 2
         # A changed snapshot is refused; only the latest vectors_keep are kept.
         f = joinpath(dir, "$coll.snapshot.zst")
         write(f, read(f)[1:end-1])
