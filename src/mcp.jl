@@ -115,6 +115,16 @@ reap_stale_embedded!(e::EmbeddedKaimon) =
                    seconds = EMBEDDED_STOP_SECONDS)
 
 """
+    clear_embedded_sessions!(e)
+
+Forget the sessions earlier runs registered with the service's Kaimon: it is the service's alone, so
+none from before it starts is still running. Kept, one from a container that is gone stays registered:
+its process id is taken by the next container's own process, in another namespace, so it looks alive,
+and this run's gate, under the same name, is never registered.
+"""
+clear_embedded_sessions!(e::EmbeddedKaimon) = rm(joinpath(e.cache_dir, "sock"); recursive = true, force = true)
+
+"""
     start_embedded!(c) -> EmbeddedKaimon
 
 Start the service's Kaimon, headless, logging to `kaimon.log` in its configuration directory, and
@@ -125,6 +135,7 @@ once it is started; [`embedded_ready`](@ref) says when it answers.
 function start_embedded!(c::Config)
     e = prepare_embedded(c)
     reap_stale_embedded!(e)
+    clear_embedded_sessions!(e)
     pin_qdrant_storage!()
     log = joinpath(e.config_dir, "kaimon.log")
     cmd = setenv(`$(Base.julia_cmd()) --startup-file=no --threads=auto --project=$(kaimon_project()) -m Kaimon --headless --port $(e.port)`,

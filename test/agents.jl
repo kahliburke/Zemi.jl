@@ -841,6 +841,12 @@ end
     @test filemode(joinpath(e.config_dir, "config.json")) & 0o077 == 0 && filemode(e.cache_dir) & 0o077 == 0
     @test K.prepare_embedded(kb.config).key == e.key
     @test K.socket_dir_fits(e.cache_dir)
+    # The sessions earlier runs registered are forgotten before it starts; the rest of its cache is kept.
+    mkpath(joinpath(e.cache_dir, "sock"))
+    write(joinpath(e.cache_dir, "sock", "old-session.json"), "{}")
+    write(joinpath(e.cache_dir, "kaimon.db"), "")
+    K.clear_embedded_sessions!(e)
+    @test !ispath(joinpath(e.cache_dir, "sock")) && isfile(joinpath(e.cache_dir, "kaimon.db"))
     deep = K.Config(; data_dir = "/srv/" * repeat("deep/", 20))
     @test startswith(K.embedded_dirs(deep)[2], "/tmp/kbk-") && K.embedded_dirs(deep)[1] == deep.data_dir * "kaimon"
     env = K.embedded_env(e)
