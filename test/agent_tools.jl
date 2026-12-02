@@ -133,14 +133,14 @@ end
 
 @zset "what agents are at work on: tasks in progress they changed or read lately, and those above them" begin
     kb, R, me, bot = for_rowan()
-    demo_project!(kb, me, bot)
+    K.create_project!(kb, "Demo"; key = "DM", by = me)
     with_tools(kb) do tools, as_ada, as_bea
         urgent = K.create_task!(kb, "DM", "Urgent"; status = "in_progress", by = me)
         step = K.create_task!(kb, "DM", "A step"; parent = urgent, status = "in_progress", by = me)
         as_ada(() -> tools["task"](step))
         @test [(a.ref, a.agent, a.via) for a in K.agents_at_work(kb, "DM").tasks] == [(step, "Claude for Ada", ""), (urgent, "Claude for Ada", step)]
         K.update_task!(kb, step; status = "done", by = me)
-        @test isempty(K.agents_at_work(kb, "DM").tasks)
+        @test [a.ref for a in K.agents_at_work(kb, "DM").tasks] == [urgent]                  # read through its step lately
     end
     close(kb)
 end

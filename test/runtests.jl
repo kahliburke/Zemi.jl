@@ -201,7 +201,7 @@ function test_pdf(texts...)
     return read(joinpath(dir, "doc.pdf"))
 end
 # A task's reference in a tool's answer ("DM-6 proposed, …").
-ref_in(text) = match(r"\b([A-Z][A-Z0-9]*-\d+)\b", text)[1]
+ref_in(text) = String(match(r"\b([A-Z][A-Z0-9]*-\d+)\b", text)[1])
 # Searching tasks by their words alone.
 nomeaning(kb, text) = Tuple{Int,String}[]
 
