@@ -199,4 +199,9 @@ get_points(collection::AbstractString, ids::AbstractVector) =
     JSON.parse(body_text(_post("/collections/$collection/points",
                             Dict("ids" => map(_point_id, ids), "with_payload" => true, "with_vector" => true)).body))["result"]
 
+"Which of `ids` the collection holds, as strings: asked without their vectors or payloads."
+held_ids(collection::AbstractString, ids::AbstractVector) =
+    Set{String}(string(p["id"]) for p in JSON.parse(body_text(_post("/collections/$collection/points",
+        Dict("ids" => map(_point_id, ids), "with_payload" => false, "with_vector" => false)).body))["result"])
+
 end

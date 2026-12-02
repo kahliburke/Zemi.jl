@@ -126,13 +126,14 @@ function vectors!(c::Config)
 end
 
 """
-    restore_vectors!(config; stamp = the latest) -> Vector{NamedTuple}
+    restore_vectors!(config; stamp = the latest, layers = all of them) -> Vector{NamedTuple}
 
-Put the knowledge base's collections back from vectors' snapshot `stamp`: each file checked against
-its SHA-256 first, then given to Qdrant, which replaces what the collection holds, and its points
-counted against what the snapshot held. Returns `(; layer, collection, points)` for each.
+Put the knowledge base's collections back from vectors' snapshot `stamp`, those of `layers` the
+snapshot holds: each file checked against its SHA-256 first, then given to Qdrant, which replaces what
+the collection holds, and its points counted against what the snapshot held. Returns
+`(; layer, collection, points)` for each.
 """
-function restore_vectors!(c::Config; stamp::Union{AbstractString,Nothing} = nothing)
+function restore_vectors!(c::Config; stamp::Union{AbstractString,Nothing} = nothing, layers = nothing)
     snaps = vector_snapshots(c)
     isempty(snaps) && not_found("No vectors' snapshot here: make the vectors again with zemi reembed")
     i = stamp === nothing ? 1 : findfirst(x -> x.stamp == stamp, snaps)
@@ -140,6 +141,7 @@ function restore_vectors!(c::Config; stamp::Union{AbstractString,Nothing} = noth
     s = snaps[i]
     out = NamedTuple[]
     for (layer, l) in sort!(collect(s.layers); by = first)
+        layers === nothing || layer in layers || continue
         file = joinpath(s.dir, l["file"])
         bytes2hex(open(sha256, file)) == l["sha256"] || error("$(l["file"]) is not the snapshot it was: its SHA-256 differs")
         raw = tempname(s.dir) * ".snapshot"
@@ -199,6 +201,88 @@ function reembed!(kb::KB; layers = [m.layer for m in missing_vectors(kb)], progr
         end
     end
     return (; layers = [l.name for l in chosen], units, seconds = round(time() - started; digits = 1))
+end
+
+"""
+    absent_units(kb, layer) -> Vector{NamedTuple}
+
+The units `layer` records as embedded whose points Qdrant does not hold, `(; unit_key, paper_id)`
+each: all of them when its collection is gone.
+"""
+function absent_units(kb::KB, l::Layer; batch::Integer = 512)
+    rows = query(kb, "SELECT unit_key, paper_id, point_id FROM embeddings WHERE layer = ?", (l.name,))
+    coll = collection_name(kb.config, l)
+    Qdrant.collection_exists(coll) || return [(; unit_key = String(r.unit_key), paper_id = Int(r.paper_id)) for r in rows]
+    out = NamedTuple[]
+    for part in Iterators.partition(rows, batch)
+        held = Qdrant.held_ids(coll, [String(r.point_id) for r in part])
+        for r in part
+            String(r.point_id) in held || push!(out, (; unit_key = String(r.unit_key), paper_id = Int(r.paper_id)))
+        end
+    end
+    return out
+end
+
+"""
+    fill_vectors!(kb; progress = nothing) -> NamedTuple
+
+Make again the vectors Qdrant lacks of the units the database records as embedded, in the layers short
+of points (see `missing_vectors`): those units are forgotten, and their papers embedded, which embeds
+only what is not recorded. Returns `(; layers, units, seconds)`.
+"""
+function fill_vectors!(kb::KB; progress = nothing)
+    started, units, filled = time(), 0, String[]
+    for m in missing_vectors(kb)
+        l = only(x for x in kb.config.layers if x.name == m.layer)
+        absent = absent_units(kb, l)
+        isempty(absent) && continue
+        transaction(kb) do
+            for a in absent
+                execute!(kb, "DELETE FROM embeddings WHERE layer = ? AND unit_key = ?", (l.name, a.unit_key))
+            end
+        end
+        papers = unique(a.paper_id for a in absent)
+        for (i, pid) in enumerate(papers)
+            units += embed_paper!(kb, l, String(scalar(kb, "SELECT doc_id FROM papers WHERE id = ?", (pid,))))
+            progress === nothing || progress("Embedding $(l.name)'s missing units again: $i of $(length(papers)) papers")
+        end
+        push!(filled, l.name)
+    end
+    return (; layers = filled, units, seconds = round(time() - started; digits = 1))
+end
+
+"""
+    bring_back_vectors!(kb) -> NamedTuple
+
+Put back what Qdrant lost of the knowledge base's vectors, as at a start on a Qdrant whose storage
+does not outlast it: the layers whose collections are gone or empty from the latest vectors' snapshot,
+then whatever is still missing (what was embedded after that snapshot) made again. Returns
+`(; restored, filled)`, the layers restored and the result of `fill_vectors!`.
+"""
+function bring_back_vectors!(kb::KB)
+    missing = missing_vectors(kb)
+    isempty(missing) && return (; restored = String[], filled = (; layers = String[], units = 0, seconds = 0.0))
+    empty_layers = [m.layer for m in missing if m.held == 0]
+    restored = String[]
+    if !isempty(empty_layers) && !isempty(vector_snapshots(kb.config))
+        restored = [r.layer for r in restore_vectors!(kb.config; layers = empty_layers)]
+        @info "Put the vectors back from their latest snapshot" layers = restored
+    end
+    filled = fill_vectors!(kb)
+    isempty(filled.layers) || @info "Embedded again the units whose vectors were missing" filled.layers filled.units filled.seconds
+    return (; restored, filled)
+end
+
+"At the service's start, put back in the background what Qdrant lost of the vectors, once it answers; the task."
+follow_vectors_back(kb::KB; wait_seconds::Real = 600) = Threads.@spawn try
+    began = time()
+    while !Qdrant.ping()
+        (STOPPING[] || time() - began > wait_seconds) && return
+        pause(5)
+    end
+    bring_back_vectors!(kb)
+catch e
+    @warn "Putting the vectors back failed: search by meaning lacks them until zemi restore --vectors or zemi reembed" exception = e
 end
 
 "The vectors' snapshots, for the Status page."

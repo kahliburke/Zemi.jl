@@ -8097,6 +8097,18 @@ end
         before = embedded[]
         r = K.reembed!(kb)
         @test r.layers == ["chunk-t"] && r.units == n && embedded[] - before == n && length(colls[coll]) == n && isempty(K.missing_vectors(kb))
+        # At a start on a Qdrant that lost them: the snapshot puts back what it held, and what was
+        # embedded after it is embedded again, alone.
+        add_papers!(kb, ["2609.00002"])
+        K.store_parse!(kb, "2609.00002", K.ParsedPaper(1, [head("1. Body"), body("Sponges filter water all day.")],
+                                                       [K.Section(1, 1, "1", "1. Body", "1. Body", 1, 1)]))
+        m = K.embed_paper!(kb, layer, "2609.00002")
+        delete!(colls, coll)
+        before = embedded[]
+        back = K.bring_back_vectors!(kb)
+        @test back.restored == ["chunk-t"] && back.filled.layers == ["chunk-t"] && back.filled.units == m && embedded[] - before == m
+        @test length(colls[coll]) == n + m && isempty(K.missing_vectors(kb))
+        @test isempty(K.bring_back_vectors!(kb).restored) && embedded[] - before == m          # nothing missing, nothing done
         # A changed snapshot is refused; only the latest vectors_keep are kept.
         f = joinpath(dir, "$coll.snapshot.zst")
         write(f, read(f)[1:end-1])
