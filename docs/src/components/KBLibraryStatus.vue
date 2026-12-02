@@ -7,6 +7,7 @@
   Documents page.
 -->
 <script setup lang="ts">
+import KBReadingSource, { type ReadingSettings } from './KBReadingSource.vue'
 import KBNeedsService from './KBNeedsService.vue'
 import { ref, computed, onMounted, onUnmounted } from 'vue'
 import { mode, connect, can, shared, getJSON, post, api } from './kbApi'
@@ -21,7 +22,7 @@ type Connection = { id: number; name: string; created_at: string; last_used: str
 // base, zemi connect, or no one now), when it last looked, and each folder's state.
 type ThisMachine = { by: string; updated: string; paused: boolean; error: string; folders: { name: string; state: string; message: string }[] }
 type Feed = { id: number; url: string; checked: string | null; failed: boolean }
-type Library = { feeds?: Feed[] | null; folders: Folder[]; used: number; limit: number; reading: boolean; connections: Connection[]; this_machine: ThisMachine | null }
+type Library = { openalex_follows?: ReadingSettings | null; feeds?: Feed[] | null; folders: Folder[]; used: number; limit: number; reading: boolean; connections: Connection[]; this_machine: ThisMachine | null }
 
 const lib = ref<Library | null>(null)
 const error = ref('')
@@ -134,6 +135,11 @@ const unsettled = computed(() => (local.value?.folders ?? []).filter(f => f.stat
             </li>
           </ul>
         </section>
+
+        <KBReadingSource v-if="lib.openalex_follows" source="openalex-follows" heading="Follow authors and venues"
+          label="OpenAlex author IDs, source IDs or ORCIDs (one per line)"
+          hint="Your identifiers are sent to OpenAlex. New articles arrive in your documents. Clear the list to stop following."
+          :settings="lib.openalex_follows" @saved="lib.openalex_follows = $event" />
 
         <template v-if="!shared">
           <h3>This machine</h3>

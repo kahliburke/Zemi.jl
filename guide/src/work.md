@@ -607,3 +607,13 @@ there or paste an existing `media/<hash>/<name>` reference from that project and
 project**. This also works for attachments uploaded before the list was available. An agent can
 upload directly to the list by giving `media_upload` the project key. The file stays on the
 project even when no note links to it.
+
+### Following authors and venues
+
+In **Your library → Follow authors and venues**, enter an OpenAlex author ID
+(`A…`), a venue's source ID (`S…`), or an ORCID on each line. Zemi sends
+these identifiers to OpenAlex. Each daily check looks at the latest 50 works
+per selection published in the past 14 days. Results include works without a
+DOI. They arrive in **Documents → my library**. Use **Contribute** on a work
+to give the group a copy. Clearing the selection stops polling and keeps the
+documents you already received.

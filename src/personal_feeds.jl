@@ -105,33 +105,11 @@ function poll_personal_feeds(run; fetch = fetch_personal_feed)
             execute!(kb, "UPDATE personal_feeds SET checked = ?, failed = 1 WHERE id = ?", (now_iso(), f.id))
             continue
         end
-        child = SourceRun(kb, run.source, run.job; holder = f.user_id)
-        try
-            lock(feed_lock(f.user_id)) do
-                ismissing(scalar(kb, "SELECT id FROM personal_feeds WHERE id = ?", (f.id,))) && return
-                for item in items
-                    cancelled(run) && return
-                    run.added + run.changed + child.added + child.changed < run.source.budget.records ||
-                        spend!(run, "record budget reached")
-                    key = bytes2hex(sha256("$(f.user_id)\0$(f.url)\0$(item.key)"))
-                    date = item.date
-                    if date === nothing
-                        old = scalar(kb, "SELECT happened FROM records WHERE source = 'feeds' AND key = ?", (key,))
-                        date = coalesce(old, utc_today())
-                    end
-                    put!(child, merge(item, (; key, date)))
-                end
-                execute!(kb, "UPDATE personal_feeds SET checked = ?, failed = 0 WHERE id = ?", (now_iso(), f.id))
-            end
-        finally
-            run.added += child.added
-            run.changed += child.changed
-            run.skipped += child.skipped
-            run.dropped += child.dropped
-            # A global source job can name records that already appear on the public site.
-            for id in child.touched
-                isequal(scalar(kb, "SELECT access FROM papers WHERE doc_id = ?", (id,)), "open") && push!(run.touched, id)
-            end
+        lock(feed_lock(f.user_id)) do
+            ismissing(scalar(kb, "SELECT id FROM personal_feeds WHERE id = ?", (f.id,))) && return
+            "library" in user_permissions(kb, f.user_id) || return
+            put_personal_items!(run, f.user_id, items, item -> "$(f.url)\0$(item.key)") || return
+            execute!(kb, "UPDATE personal_feeds SET checked = ?, failed = 0 WHERE id = ?", (now_iso(), f.id))
         end
     end
 end

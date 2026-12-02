@@ -1106,3 +1106,54 @@ end
         close(kb)
     end
 end
+
+@zset "personal OpenAlex follows" begin
+    sh = shared_config(sign_up = :open, default_role = "Learner")
+    kb = open_kb(temp_config(shared = sh, layers = Layer[]))
+    K.ensure_roles!(kb)
+    user(email) = K.sign_in!(kb, sh, "Campus", email; email, verified = true)
+    ada, bea = user("ada@example.org"), user("bea@example.org")
+    caller(u) = K.session_caller(kb, K.start_session!(kb, u, sh))
+    a, b = caller(ada), caller(bea)
+    source = "openalex-follows"
+    save(c, selection) = K.handle(kb, K.HTTP.Request("POST", "/api/library/reading/$source",
+        ["Content-Type" => "application/json"], K.JSON.json((; selection, user_id = ada))), c)
+    work = Dict("id" => "https://openalex.org/W123", "title" => "Field report", "doi" => nothing,
+                "type" => "article", "publication_date" => nothing, "publication_year" => nothing,
+                "authorships" => [], "abstract_inverted_index" => nothing, "primary_location" => nothing,
+                "biblio" => nothing, "locations" => [])
+    filters = String[]
+    page(params; contact) = (push!(filters, Dict(params)["filter"]); Dict("results" => [work]))
+    fetch(c, values, stop) = K.followed_openalex(c, values, stop; page)
+    poll(f) = (r = K.SourceRun(kb, K.registered_source(source)); K.poll_personal_reading(r, f); r)
+    saved = K.READ_PUT[]
+    K.READ_PUT[] = false
+    try
+        @test save(a, ["S123", "0000-0002-1825-0097"]).status == 200
+        @test save(b, ["A234"]).status == 200
+        @test K.library_overview(kb, b)["openalex_follows"].selection == ["A234"]
+        @test length(K.library_overview(kb, a)["openalex_follows"].selection) == 2
+        @test_throws ErrorException K.openalex_selection(["author name"])
+        first_run = poll(fetch)
+        @test first_run.added == 2 && isempty(first_run.touched)
+        @test any(startswith("author.orcid:"), filters) && any(startswith("primary_location.source.id:"), filters)
+        mine = only(K.held_documents(kb, ada))
+        @test !K.document_visible(kb, b, mine) && only(K.held_documents(kb, bea)) != mine
+        @test poll(fetch).added == 0
+        K.execute!(kb, "UPDATE personal_reading_sources SET checked = NULL")
+        @test poll(fetch).skipped == 2
+        copyid = K.contribute_document!(kb, a, mine)
+        reading = K.READING.job[]
+        reading === nothing || wait(reading)
+        @test K.document_visible(kb, b, copyid)
+        K.execute!(kb, "UPDATE personal_reading_sources SET checked = NULL WHERE user_id = ?", (ada,))
+        @test poll((c, v, stop) -> (save(a, []); fetch(c, v, stop))).skipped == 0
+        @test isempty(K.reading_settings(kb, ada, source).selection)
+        K.remove_library!(kb, bea)
+        @test isempty(K.reading_settings(kb, bea, source).selection)
+        @test K.scalar(kb, "SELECT count(*) FROM watch") == 0
+    finally
+        K.READ_PUT[] = saved
+        close(kb)
+    end
+end
