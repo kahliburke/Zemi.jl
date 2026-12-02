@@ -1,5 +1,21 @@
 # Changelog
 
+## Unreleased
+
+### Breaking
+
+- The notebook tools for hosted projects are the hub's own: `notebook_read`, `notebook_add_cell` and
+  the rest are replaced by Slate's tools as the hub describes them, `slate_read`, `slate_add_cell`, …,
+  each taking the project. Agents also get `slate_eval`, `slate_check_eval`, `slate_pkg`,
+  `slate_set_bind`, `slate_diag` and `slate_api`. Needs a hub with Kaimon Slate's tool catalog.
+
+### Changes
+
+- **Tools a notebook offers**: a function a hosted project's notebook declares with `@agent_tool` is
+  served as `<project>_<name>`, run in its notebook on the project's server, to the people who reach
+  the project as far as it asks (`access = :view`, or contributors by default), over `/mcp` and to
+  the project's Agent panel. The hubs' catalogs are kept, so the tools are served while a hub sleeps.
+
 ## 0.6.0 (2026-12-02)
 
 ### Breaking

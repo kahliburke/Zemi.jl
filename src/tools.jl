@@ -50,7 +50,8 @@ const AUTOSYNC_STARTED = Threads.Atomic{Bool}(false)
 The knowledge base's tools (see [`tool!`](@ref)), built with the `GateTool` type of whichever
 KaimonGate is serving them. Where Kaimon runs the process as Zemi's extension, the knowledge base
 starts serving too (see [`host!`](@ref)); elsewhere a dataset publisher's timer is started, once in
-a process (see [`start_autosync!`](@ref)), unless `AUTOSYNC[]` is false.
+a process (see [`start_autosync!`](@ref)), unless `AUTOSYNC[]` is false. The hosted hubs' tools join
+them once the service is up (`serve_hub_tools!`).
 """
 function create_tools(GateTool::Type)
     GATE[] = parentmodule(GateTool)

@@ -1084,11 +1084,32 @@ end
     end
 end
 
-@zset "agents work in a hosted project's notebooks through the knowledge base's tools" begin
-    # A stand-in for the WT project's hub: what it was asked, and its answers.
+"Forget the hub tools a test served."
+reset_hub_tools!() = lock(K.HUB_TOOLS_LOCK) do
+    K.HUB_TOOLS[] = Dict{String,K.HubTool}()
+    K.HUB_CATALOGS["slate"] = Any[]
+    K.HUB_CATALOGS["notebooks"] = Dict{String,Any}()
+end
+
+@zset "agents work in a hosted project's notebooks through the tools its hub runs" begin
+    # A stand-in for the WT project's hub: its catalog of tools, what it was asked, and its answers.
+    schema(props...; required = String[]) = Dict("type" => "object", "properties" => Dict(props...), "required" => required)
+    catalog = Dict(
+        "tools" => [Dict("name" => "read", "description" => "Read a notebook.",
+                         "schema" => schema("notebook" => Dict("type" => "string"), "cells" => Dict("type" => "string"); required = ["notebook"])),
+                    Dict("name" => "api", "description" => "Slate's helpers.", "schema" => schema("topic" => Dict("type" => "string")))],
+        "notebook_tools" => [
+            Dict("name" => "fib_table", "notebook" => "survey.jl", "access" => "view", "cell" => "tool",
+                 "description" => "    fib_table(n::Int) -> String\n\nThe first `n` numbers.", "schema" => schema("n" => Dict("type" => "integer"); required = ["n"])),
+            Dict("name" => "count", "notebook" => "a.jl", "access" => "contribute", "description" => "", "schema" => schema()),
+            Dict("name" => "count", "notebook" => "b.jl", "access" => "contribute", "description" => "", "schema" => schema())])
     asked = Any[]
     hub = K.HTTP.serve!("127.0.0.1", 0) do r
         r.target == "/api/hosted/notebooks" && return K.HTTP.Response(200, "{\"notebooks\":[]}")
+        if r.target == "/api/hosted/tools"
+            K.HTTP.header(r, "X-Zemi-Hub-Secret") == K.slate_hub_secret(slate, "WT") || return K.HTTP.Response(403, "{}")
+            return K.HTTP.Response(200, K.JSON.json(catalog))
+        end
         b = K.JSON.parse(String(r.body))
         push!(asked, (; secret = K.HTTP.header(r, "X-Zemi-Hub-Secret"), name = K.HTTP.header(r, "X-Zemi-Name"), b))
         b["tool"] == "list" && return K.HTTP.Response(200, K.JSON.json(Dict("notebooks" =>
@@ -1105,25 +1126,76 @@ end
         K.create_project!(kb, "Writing together"; key = "WT", by = K.person("Ada"))
         K.create_project!(kb, "Elsewhere"; key = "EL", by = K.person("Ada"))
         @test occursin("survey.jl: Reef survey (open now: Bea)", K.notebooks_tool("WT"))
-        @test K.notebook_read("WT", "survey"; cells = "sites") == "read on survey"
+        # The hub's catalog: Slate's tools, taking the project, and the notebooks' own, named for the
+        # project (and for their notebook when two share a name), served to those who reach it so far.
+        @test K.refresh_hub_tools!(kb, "WT") && !K.refresh_hub_tools!(kb, "EL")
+        tools = K.HUB_TOOLS[]
+        @test Set(keys(tools)) == Set(["slate_read", "slate_api", "wt_fib_table", "wt_a_count", "wt_b_count"])
+        @test Set(tools["slate_read"].schema["required"]) == Set(["project", "notebook"]) &&
+              haskey(tools["slate_read"].schema["properties"], "project")
+        @test tools["wt_fib_table"].level == K.VIEW && tools["wt_a_count"].level == K.CONTRIBUTE
+        @test tools["wt_fib_table"].schema["required"] == ["n"] && occursin("survey.jl", tools["wt_fib_table"].description)
+        # Slate's tools run on the named project's hub, for the person the agent works for.
+        @test K.call_hub_tool(tools["slate_read"], Dict("project" => "WT", "notebook" => "survey", "cells" => "sites")) == "read on survey"
         call = last(asked)
-        @test call.secret == K.slate_hub_secret(slate, "WT") && call.b["args"] == Dict("cells" => "sites")
+        @test call.secret == K.slate_hub_secret(slate, "WT") && call.b["args"] == Dict("cells" => "sites") && call.b["declared"] === false
         @test startswith(call.name, "Claude for")
-        K.notebook_add_cell("WT", "survey", "x = 1"; id = "x", run = false)
-        @test last(asked).b["tool"] == "add_cell" && last(asked).b["args"]["id"] == "x" && last(asked).b["args"]["run"] === false
-        K.notebook_edit_cell("WT", "survey", "x", "x = 2"); K.notebook_run("WT", "survey", "x")
-        @test [a.b["tool"] for a in asked[end-1:end]] == ["edit_cell", "run"]
+        @test K.call_hub_tool(tools["slate_api"], Dict("project" => "WT", "topic" => "echart")) == "api on "
+        @test startswith(K.call_hub_tool(tools["slate_api"], Dict("topic" => "echart")), "⛔ Name the project")
+        # A notebook's tool runs in its notebook.
+        @test K.call_hub_tool(tools["wt_fib_table"], Dict("n" => 8)) == "fib_table on survey.jl"
+        @test last(asked).b["declared"] === true && last(asked).b["args"] == Dict("n" => 8)
         # What the hub refuses, and a project whose notebooks are not hosted here.
-        @test K.notebook_view("WT", "gone", "x") == "⛔ No notebook gone.jl in this project"
+        @test K.call_hub_tool(tools["slate_read"], Dict("project" => "WT", "notebook" => "gone")) == "⛔ No notebook gone.jl in this project"
         n = length(asked)
-        @test startswith(K.notebook_read("EL", "survey"), "⛔ EL's notebooks are not kept on a hub") && length(asked) == n
-        # Over /mcp, to those who change work in projects.
-        @test all(t -> K.TOOLS[][findfirst(x -> x.name == t, K.TOOLS[])].need == "tasks.edit",
-                  ["notebooks", "notebook_read", "notebook_add_cell", "notebook_edit_cell", "notebook_run", "notebook_view"])
+        @test startswith(K.call_hub_tool(tools["slate_read"], Dict("project" => "EL", "notebook" => "survey")),
+                         "⛔ EL's notebooks are not kept on a hub") && length(asked) == n
+        # The catalogs are kept, and served again from there.
+        reset_hub_tools!()
+        @test Set(t.name for t in K.load_hub_tools!(kb)) == Set(keys(tools))
+        # An agent in one of the project's notebooks has them, and is told of the notebooks' own.
+        K.serve_hub_tools!(K.load_hub_tools!(kb))
+        allowed = K.hosted_agent_tools("WT")
+        @test "mcp__kaimon__zemi_slate_read" in allowed && "mcp__kaimon__zemi_wt_fib_table" in allowed &&
+              "mcp__kaimon__zemi_notebooks" in allowed && "mcp__kaimon__zemi_search" in allowed
+        @test !any(t -> occursin("ingest", t), allowed)
+        prompt = K.hosted_agent_system("WT", "survey.jl")
+        @test occursin("`wt_fib_table` (survey.jl): The first `n` numbers.", prompt) && !occursin("fib_table(n::Int)", prompt)
+        @test !occursin("offer these tools", K.hosted_agent_system("EL", "x.jl"))
     finally
+        reset_hub_tools!()
         K._KB[] = saved
         close(kb)
         close(hub)
+    end
+end
+
+@zset "the hub tools are offered over /mcp to the people of their project" begin
+    sh = shared_config(sign_up = :open, default_role = "Reader")
+    slate = K.SlateConfig(; host = "{project}.slate.kb.example.org", projects = ["RF"], hubs = Dict("RF" => "http://127.0.0.1:1"), secret = "s")
+    kb = open_kb(temp_config(; shared = sh, layers = Layer[], slate))
+    saved = K._KB[]
+    K._KB[] = kb
+    try
+        K.ensure_roles!(kb)
+        account(email) = (uid = K.sign_in!(kb, sh, "Campus", email; email, verified = true); K.set_roles!(kb, uid, ["Learner"]); uid)
+        ada, cy, bo = account("ada@x.org"), account("cy@x.org"), account("bo@x.org")
+        K.create_project!(kb, "Reefs"; key = "RF", owner = ada, by = K.person("Ada"))
+        K.set_member!(kb, "RF", bo, "viewer")
+        lock(K.HUB_TOOLS_LOCK) do
+            K.HUB_CATALOGS["notebooks"]["RF"] = [
+                Dict("name" => "look", "notebook" => "s.jl", "access" => "view", "schema" => Dict("type" => "object", "properties" => Dict())),
+                Dict("name" => "change", "notebook" => "s.jl", "access" => "contribute", "schema" => Dict("type" => "object", "properties" => Dict()))]
+        end
+        K.serve_hub_tools!(K.hub_tools(K.HUB_CATALOGS))
+        seen(uid) = filter(t -> startswith(t, "zemi.rf_"), K.mcp_tools(K.account_caller(kb, uid, :session)))
+        @test seen(ada) == ["zemi.rf_change", "zemi.rf_look"]
+        @test seen(bo) == ["zemi.rf_look"]
+        @test isempty(seen(cy))
+    finally
+        reset_hub_tools!()
+        K._KB[] = saved
+        close(kb)
     end
 end
 
@@ -1168,7 +1240,7 @@ end
         # with the default model, and working for Ada.
         _, args = only(c for c in called if first(c) == :agent_open)
         @test args["only"] === true && args["model"] == "sonnet" && occursin("survey.jl", args["system_prompt"])
-        @test "mcp__kaimon__zemi_notebook_add_cell" in args["allowed_tools"] && !any(t -> occursin("ingest", t), args["allowed_tools"])
+        @test "mcp__kaimon__zemi_notebooks" in args["allowed_tools"] && !any(t -> occursin("ingest", t), args["allowed_tools"])
         @test K.AGENT_CALLERS[aid].user_id == ada
         # Its other calls pass through, for the hub of its project.
         @test reply(ask("agent_send", Dict("agent_id" => aid, "text" => "Plot the sites"))) == Dict("turn" => 1)

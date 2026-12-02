@@ -274,7 +274,13 @@ function start_hub!(kb::KB, project::AbstractString)
         run_hub!(hub_runtime(hc), s, p)
         _hub_step!(p, :loading)
         for _ in 1:300
-            hub_answer(s, p) === nothing || (_hub_state!(p, :up); hub_active!(p); lock(() -> delete!(HUB_UP, p), HUB_LOCK); return)
+            if hub_answer(s, p) !== nothing
+                _hub_state!(p, :up)
+                hub_active!(p)
+                lock(() -> delete!(HUB_UP, p), HUB_LOCK)
+                refresh_hub_tools!(kb, p)
+                return
+            end
             sleep(1)
         end
         error("The hub's container started, but the hub did not answer")
@@ -320,13 +326,14 @@ function stop_idle_hubs!(kb::KB; now::Real = time())
     return stopped
 end
 
-"Take the hosted projects' notebook revisions (notebook_store.jl) and stop idle hubs every `seconds`, when the knowledge base runs them; the task."
+"Take the hosted projects' notebook revisions (notebook_store.jl), stop idle hubs, and read the running hubs' tools (hub_tools.jl) every `seconds`, when the knowledge base runs them; the task."
 follow_hub_containers(kb::KB; seconds::Real = 60) = Threads.@spawn while !STOPPING[]
     pause(seconds)
     STOPPING[] && break
     try
         take_all_revisions!(kb)
         stop_idle_hubs!(kb)
+        refresh_running_hub_tools!(kb)
     catch e
         @warn "Checking the hosted hubs for idleness failed" exception = e
     end

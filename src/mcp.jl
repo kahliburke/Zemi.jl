@@ -8,9 +8,9 @@
 "The namespace the knowledge base's tools are served under: `zemi.search`, and so on."
 const MCP_NAMESPACE = "zemi"
 
-"The tools `caller` may use over `/mcp`, by their full names."
+"The tools `caller` may use over `/mcp`, by their full names: the knowledge base's, and the hosted hubs' (hub_tools.jl)."
 mcp_tools(caller::Caller) =
-    sort!(["$MCP_NAMESPACE.$(t.name)" for t in TOOLS[] if t.need !== nothing && can(caller, t.need)])
+    sort!(["$MCP_NAMESPACE.$(t.name)" for t in TOOLS[] if t.need !== nothing && can(caller, t.need)] ∪ hub_mcp_tools(caller))
 
 "The JSON-RPC methods passed on: starting a session, and listing and calling tools."
 const MCP_METHODS = ("initialize", "notifications/initialized", "notifications/cancelled", "tools/list", "tools/call")

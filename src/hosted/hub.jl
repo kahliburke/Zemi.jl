@@ -38,6 +38,11 @@ const TOOLS = Dict(t.name => t for t in KaimonSlate.create_tools(HostedTools.Gat
 # (A Slate from before agents' tools has no route for them: the hub runs without.)
 isdefined(S, :HOSTED_TOOLS) &&
     (S.HOSTED_TOOLS[] = (tool, args) -> KaimonGate._dispatch_tool_call(TOOLS[tool].handler, args; tool_name = tool))
+# What the knowledge base serves them as: their descriptions and schemas, reflected as Kaimon does.
+isdefined(S, :HOSTED_TOOL_INFO) && (S.HOSTED_TOOL_INFO[] = function (tool)
+    meta = KaimonGate._reflect_tool(KaimonGate.GateTool(tool, TOOLS[tool].handler))
+    (; description = string(get(meta, "description", "")), schema = Kaimon._reflect_to_schema(meta))
+end)
 # The Agent panel's agents run at the knowledge base (hosted_agents.jl), which has the Kaimon service.
 isdefined(S, :hosted_agent_call) && (S._AGENT_SERVICE[] = (tool, args) -> S.hosted_agent_call(h, tool, args))
 @info "hosted hub up" port project = get(ENV, "HUB_PROJECT", "")

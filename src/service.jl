@@ -511,6 +511,12 @@ function start_shared(; kaimon_mode::Union{Symbol,Nothing} = nothing, dev::Bool 
             @warn "No Kaimon session: agents (summaries, the tutor, notebooks) cannot run" exception = e
         end
     end
+    # The hosted hubs' tools, from the catalogs kept when they last ran (hub_tools.jl).
+    try
+        hosted_slate(db) === nothing || serve_hub_tools!(load_hub_tools!(db))
+    catch e
+        @warn "The hosted hubs' tools are not served" exception = e
+    end
     # The sources start once the service's Kaimon is up, since what they bring in is read by its agents.
     begin_sources() = (STARTING[] = false; push!(r.tasks, follow_sources(db)); catch_up_libraries!(db); upgrade_landscape(db))
     ready === nothing ? begin_sources() : @async (try wait(ready) catch end; begin_sources())
