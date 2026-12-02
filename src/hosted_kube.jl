@@ -88,8 +88,9 @@ function hub_pod_spec(s::SlateConfig, project::AbstractString, task::Symbol)
         "env" => env,
         "volumeMounts" => [box("/env", "env"), box("/depot", "depot"), box("/home/slate", "home"), box("/notebooks", "notebooks"),
                            Dict("name" => "tmp", "mountPath" => "/tmp")],
-        "securityContext" => Dict("allowPrivilegeEscalation" => false, "readOnlyRootFilesystem" => true,
-                                  "capabilities" => Dict("drop" => ["ALL"])),
+        # The user on the container: some clusters' admission takes it off a workload's pod-wide settings.
+        "securityContext" => Dict("runAsUser" => uid, "runAsGroup" => uid, "allowPrivilegeEscalation" => false,
+                                  "readOnlyRootFilesystem" => true, "capabilities" => Dict("drop" => ["ALL"])),
         "resources" => Dict("requests" => Dict("cpu" => "250m", "memory" => "1Gi"),
                             "limits" => Dict("cpu" => string(hc.cpus), "memory" => kube_memory(hc.memory))))
     if task === :hub
@@ -102,7 +103,7 @@ function hub_pod_spec(s::SlateConfig, project::AbstractString, task::Symbol)
         container["readinessProbe"] = Dict("tcpSocket" => Dict("port" => c.port), "periodSeconds" => 5)
     end
     spec = Dict{String,Any}(
-        "securityContext" => Dict("runAsUser" => uid, "runAsGroup" => uid, "runAsNonRoot" => true),
+        "securityContext" => Dict("runAsNonRoot" => true),
         "automountServiceAccountToken" => false, "enableServiceLinks" => false,
         "containers" => [container],
         "volumes" => [Dict("name" => "boxes", "persistentVolumeClaim" => Dict("claimName" => c.claim)),

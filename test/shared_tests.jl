@@ -3987,7 +3987,8 @@ end
     @test c["image"] == "registry.example.org/g/hub:1" && c["command"][end] == "/scripts/hub.jl"
     @test [m["subPath"] for m in c["volumeMounts"] if m["name"] == "boxes"] == ["rf/env", "rf/depot", "rf/home", "rf/notebooks"]
     @test pod["volumes"][1]["persistentVolumeClaim"]["claimName"] == "hub-boxes" && pod["imagePullSecrets"] == [Dict("name" => "registry")]
-    @test pod["automountServiceAccountToken"] == false && pod["securityContext"]["runAsUser"] == Int(K._my_uid())
+    @test pod["automountServiceAccountToken"] == false && pod["securityContext"]["runAsNonRoot"]
+    @test c["securityContext"]["runAsUser"] == c["securityContext"]["runAsGroup"] == Int(K._my_uid())
     @test c["securityContext"]["readOnlyRootFilesystem"] && c["securityContext"]["capabilities"]["drop"] == ["ALL"]
     @test c["resources"]["limits"] == Dict("cpu" => "2.0", "memory" => "4Gi")
     env = Dict(e["name"] => e["value"] for e in c["env"])
