@@ -144,12 +144,12 @@ function open_hosted_agent!(kb::KB, project::AbstractString, notebook::AbstractS
     dir = agents_dir("hosted", project, slug)
     mkpath(dir)
     log = joinpath(kaimon_cache(), "agents", "$aid.events.jsonl")
-    from = isfile(log) ? filesize(log) : 0
     act_for!(aid, who)
     aid = open_agent(dir; id = aid, model = isempty(model) ? "sonnet" : model, tools = hosted_agent_tools(project),
                      system = hosted_agent_system(project, notebook))
     lock(() -> (HOSTED_AGENTS[aid] = (; project = String(project), notebook = String(notebook))), HOSTED_AGENTS_LOCK)
-    follow_hosted_agent!(kb, project, aid, log, from)
+    # Kaimon starts the agent's event log afresh when it opens it.
+    follow_hosted_agent!(kb, project, aid, log, 0)
     return aid
 end
 
@@ -173,7 +173,9 @@ function follow_hosted_agent!(kb::KB, project::AbstractString, aid::AbstractStri
         while lock(() -> haskey(HOSTED_AGENTS, aid), HOSTED_AGENTS_LOCK)
             sleep(AGENT_EVENTS_EVERY)
             try
-                (isfile(log) && filesize(log) > pos) || continue
+                isfile(log) || continue
+                filesize(log) < pos && (pos = 0)          # started afresh: the agent was opened again
+                filesize(log) > pos || continue
                 chunk = open(io -> (seek(io, pos); read(io, String)), log)
                 cut = findlast(==('\n'), chunk)
                 cut === nothing && continue

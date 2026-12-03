@@ -1217,8 +1217,11 @@ end
     cache = mktempdir()
     called = Any[]
     oldcall = K.AGENT_CALL[]
+    agent_log(id) = joinpath(cache, "kaimon", "agents", "$id.events.jsonl")
+    # Opening an agent starts its event log afresh, as Kaimon does.
     K.AGENT_CALL[] = (name, args) -> (push!(called, (name, args));
-                                      name == :agent_open ? K.JSON.json(Dict("agent_id" => args["id"])) : "{\"turn\":1}")
+                                      name == :agent_open ? (isfile(agent_log(args["id"])) && write(agent_log(args["id"]), "");
+                                                             K.JSON.json(Dict("agent_id" => args["id"]))) : "{\"turn\":1}")
     secret = K.slate_hub_secret(slate, "RF")
     ask(tool, args; user = ada, notebook = "survey.jl", with = secret) =
         K.hosted_agent_response(kb, K.HTTP.Request("POST", "/.zemi/agent", ["X-Zemi-Hub-Secret" => with],
@@ -1231,6 +1234,10 @@ end
             @test ask("agent_open", Dict("id" => "slate-ab12"); user = cy).status == 403            # not a contributor
             @test ask("agent_open", Dict("id" => "slate-ab12"); notebook = "../x.jl").status == 400
             @test ask("dbg_eval", Dict("agent_id" => "x")).status == 400                            # not an agent tool
+            # The log an earlier agent of the notebook left, longer than the new agent's first events.
+            mkpath(dirname(agent_log("zemi-hosted-rf-slate-ab12")))
+            write(agent_log("zemi-hosted-rf-slate-ab12"),
+                  join((K.JSON.json(Dict("kind" => "assistant_text", "turn" => i, "data" => Dict("text" => "earlier"))) * "\n" for i in 1:50)))
             r = ask("agent_open", Dict("id" => "slate-ab12", "model" => ""))
             @test r.status == 200
             aid = reply(r)["agent_id"]
@@ -1247,14 +1254,15 @@ end
         @test last(called) == (:agent_send, Dict("agent_id" => aid, "text" => "Plot the sites"))
         @test ask("agent_send", Dict("agent_id" => aid, "text" => "x"); user = cy).status == 403
         @test ask("agent_status", Dict("agent_id" => "zemi-hosted-ot-slate-1")).status == 404
-        # Its events, as Kaimon logs them, go to the hub.
-        mkpath(joinpath(cache, "kaimon", "agents"))
-        open(joinpath(cache, "kaimon", "agents", "$aid.events.jsonl"), "a") do io
+        # Its events, as Kaimon logs them, go to the hub, from the first.
+        open(agent_log(aid), "a") do io
             println(io, K.JSON.json(Dict("ts" => 1.0, "kind" => "assistant_text", "turn" => 1, "data" => Dict("text" => "Plotted."))))
         end
         @test timedwait(() -> isready(events), 10.0) == :ok
-        s, target, b = take!(events)
-        @test s == secret && target == "/api/hosted/agent-events" && b["agent_id"] == aid && b["events"][1]["data"]["text"] == "Plotted."
+        if isready(events)
+            s, target, b = take!(events)
+            @test s == secret && target == "/api/hosted/agent-events" && b["agent_id"] == aid && b["events"][1]["data"]["text"] == "Plotted."
+        end
         # Closed, it is forgotten.
         ask("agent_close", Dict("agent_id" => aid))
         @test !haskey(K.HOSTED_AGENTS, aid) && !haskey(K.AGENT_CALLERS, aid)
