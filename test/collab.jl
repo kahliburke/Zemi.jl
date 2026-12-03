@@ -1097,7 +1097,8 @@ end
     catalog = Dict(
         "tools" => [Dict("name" => "read", "description" => "Read a notebook.",
                          "schema" => schema("notebook" => Dict("type" => "string"), "cells" => Dict("type" => "string"); required = ["notebook"])),
-                    Dict("name" => "api", "description" => "Slate's helpers.", "schema" => schema("topic" => Dict("type" => "string")))],
+                    Dict("name" => "api", "description" => "Slate's helpers.", "schema" => schema("topic" => Dict("type" => "string"))),
+                    Dict("name" => "spec_ask", "description" => "Ask the person.", "schema" => schema("question" => Dict("type" => "string")))],
         "notebook_tools" => [
             Dict("name" => "fib_table", "notebook" => "survey.jl", "access" => "view", "cell" => "tool",
                  "description" => "    fib_table(n::Int) -> String\n\nThe first `n` numbers.", "schema" => schema("n" => Dict("type" => "integer"); required = ["n"])),
@@ -1130,7 +1131,7 @@ end
         # project (and for their notebook when two share a name), served to those who reach it so far.
         @test K.refresh_hub_tools!(kb, "WT") && !K.refresh_hub_tools!(kb, "EL")
         tools = K.HUB_TOOLS[]
-        @test Set(keys(tools)) == Set(["slate_read", "slate_api", "wt_fib_table", "wt_a_count", "wt_b_count"])
+        @test Set(keys(tools)) == Set(["slate_read", "slate_api", "slate_spec_ask", "wt_fib_table", "wt_a_count", "wt_b_count"])
         @test Set(tools["slate_read"].schema["required"]) == Set(["project", "notebook"]) &&
               haskey(tools["slate_read"].schema["properties"], "project")
         @test tools["wt_fib_table"].level == K.VIEW && tools["wt_a_count"].level == K.CONTRIBUTE
@@ -1161,6 +1162,12 @@ end
         @test !any(t -> occursin("ingest", t), allowed)
         prompt = K.hosted_agent_system("WT", "survey.jl")
         @test occursin("`wt_fib_table` (survey.jl): The first `n` numbers.", prompt) && !occursin("fib_table(n::Int)", prompt)
+        @test occursin("ask them with `slate_spec_ask`", prompt)
+        # A hub tool that takes long, a question waiting for its person, says it is still waiting,
+        # and what the call threw is thrown.
+        said = Int[]
+        @test K.await_saying(s -> push!(said, s), @async((sleep(0.35); 7)), 0.1) == 7 && length(said) >= 2
+        @test_throws ErrorException K.await_saying(s -> nothing, @async(error("refused")), 0.1)
         @test !occursin("offer these tools", K.hosted_agent_system("EL", "x.jl"))
     finally
         reset_hub_tools!()

@@ -59,6 +59,15 @@ function hosted_agent_system(project::AbstractString, notebook::AbstractString)
         reads changes, so define a value once and read it elsewhere. Give cells meaningful ids. Plot with
         CairoMakie.
         """)
+    if any(t -> t.name == "slate_spec_ask", project_hub_tools(project))
+        print(io, """
+
+            When what to do turns on something only the person you work with can tell you, a value a tool
+            needs that they did not give or a choice between approaches, ask them with `slate_spec_ask`
+            rather than guessing: it shows the question in their Agent panel and waits for the answer. Give
+            the alternatives as `options` when you know them, and they pick one.
+            """)
+    end
     if !isempty(offered)
         println(io, "
 The project's notebooks offer these tools of their own, each run in its notebook:")
