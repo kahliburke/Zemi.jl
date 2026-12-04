@@ -1648,7 +1648,23 @@ end
         @test K.JSON.parse(String(K.handle(kb, K.HTTP.Request("GET", "/api/cited?keys=$(K.cite_key(kb, e))"), bea).body))[K.cite_key(kb, e)] === nothing
         # A note's page opens it in Obsidian, in the vault named by its folder, or as its settings name it.
         @test K.obsidian_link(kb, e) == "obsidian://open?vault=Notes&file=Topics%2FEstuaries.md" && K.obsidian_link(kb, "2401.00001") == ""
-        @test K.record_page_json(kb, K.paper_row(kb, e))["obsidian"] == K.obsidian_link(kb, e)
+        # Her notes are hers alone: not seen, listed, found or served to anyone else, someone with every permission included.
+        for i in (t, e, d)
+            @test !K.document_visible(kb, bea, i) && i in K.unfound_documents(kb, bea)
+        end
+        @test !any(r -> r.source == "obsidian", K.visible_records(kb, bea))
+        @test K.record_site_response(kb, bea, "/kb-data/records/$e.json").status == 404
+        # Its page opens it in Obsidian for her alone, whoever else she lets see it.
+        her = K.Caller(ada, "Ada", "ada@x.org", Set(K.PERMISSION_NAMES), :session, nothing)
+        @test K.record_page_json(kb, K.paper_row(kb, e), her)["obsidian"] == K.obsidian_link(kb, e)
+        K.set_document_access!(kb, e, "open")
+        @test K.document_visible(kb, bea, e) && K.record_page_json(kb, K.paper_row(kb, e), bea)["obsidian"] == ""
+        K.set_document_access!(kb, e, "private")
+        # A note held for her but left open to whoever manages documents is hers alone again once the knowledge base opens.
+        K.execute!(kb, "UPDATE papers SET access = 'projects' WHERE doc_id = ?", (d,))
+        @test K.document_visible(kb, bea, d)
+        close(K.open_kb(kb.config))
+        @test K.scalar(kb, "SELECT access FROM papers WHERE doc_id = ?", (d,)) == "private" && !K.document_visible(kb, bea, d)
         mk(".zemi.toml", "skip = [\"Private\"]\nvault = \"Field notes\"\n")
         @test startswith(K.obsidian_link(kb, e), "obsidian://open?vault=Field%20notes&file=")
         # Read for searching, not summarized.
@@ -7520,6 +7536,10 @@ end
         t = K.create_task!(kb, "BE", "Read the survey"; by = me)
         foreach(sql -> K.execute!(kb, sql), ("DELETE FROM users", "DELETE FROM kv WHERE key = 'owner'"))   # as before accounts
         K.execute!(kb, "UPDATE tasks SET assignee = 'Rowan' WHERE id = ?", (K.task_ref(kb, t),))
+        # A note of their vault read then, for no one: open to whoever manages documents.
+        n, _ = K.put_record!(kb, "obsidian", (; key = "people/local/Notes/Diary.md", title = "Diary", date = "2026-11-01",
+                                              sections = [(heading = "Diary", text = "Mine.")]); read = false)
+        @test K.scalar(kb, "SELECT access FROM papers WHERE doc_id = ?", (n,)) == "projects"
         # Asked for, the account is made: theirs by the name and email git (here, the tests) gives.
         o = K.owner(kb)
         @test (o.name, o.email) == ("Rowan", "rowan@example.org") && K.owner(kb) == o                 # made once
@@ -7533,9 +7553,15 @@ end
         @test q == ("person", "rowan@example.org")
         K.create_project!(kb, "After"; key = "AF", owner = c.user_id, by = me)
         @test K.in_project(kb, o.id, "AF")
-        # In a shared service no one runs it for themselves: the local caller is the service's own.
+        # Their vault's note is theirs alone from then on.
+        @test K.document_holders(kb, n) == [o.id] && K.scalar(kb, "SELECT access FROM papers WHERE doc_id = ?", (n,)) == "private"
+        # In a shared service no one runs it for themselves: the local caller is the service's own. Their note is
+        # still theirs alone, hidden from an admin too.
         K.SHARED_MODE[] = true
         @test K.owner(kb) === nothing && K.local_caller(kb).user_id === nothing
+        admin = K.Caller(o.id + 1, "Bea", "bea@example.org", Set(K.PERMISSION_NAMES), :session, nothing)
+        @test !K.document_visible(kb, admin, n) && n in K.unfound_documents(kb, admin)
+        @test K.document_visible(kb, K.Caller(o.id, o.name, o.email, Set(["read"]), :session, nothing), n)
     finally
         K.SHARED_MODE[] = false
         close(kb)

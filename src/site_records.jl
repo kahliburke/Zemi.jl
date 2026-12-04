@@ -4,14 +4,15 @@
 # `record_site_response`), in the shared service and run for one person alike.
 
 """
-    record_page_json(kb, p) -> Dict
+    record_page_json(kb, p, caller) -> Dict
 
-The data of record `p`'s page (KBRecordPage.vue lays it out): what it is and where it came from (its
-date, people, label, source and address, and for a vault's note the link opening it in Obsidian), its
+The data of record `p`'s page for `caller` (KBRecordPage.vue lays it out): what it is and where it came
+from (its date, people, label, source and address, and for a vault's note held for `caller` the link
+opening it in their Obsidian), its
 projects and access, its summary and topics, its text with its figures in place and captioned, its
 transcript, and how it is cited (see [`cite_json`](@ref)).
 """
-function record_page_json(kb::KB, p)
+function record_page_json(kb::KB, p, caller::Caller)
     id, slug = String(p.doc_id), page_slug(p.doc_id)
     r = record_row(kb, id)
     doc = record_document(kb, id)
@@ -37,7 +38,7 @@ function record_page_json(kb::KB, p)
     return Dict{String,Any}(
         "id" => id, "slug" => slug, "title" => String(p.title), "date" => r.happened, "day" => record_day(r.happened), "cite" => cite_json(kb, id),
         "people" => json_list(p.authors), "label" => r.label, "source" => r.source, "url" => r.url, "access" => p.access,
-        "note" => record_note(kb, id), "updated" => r.updated_at, "obsidian" => r.source == "obsidian" ? obsidian_link(kb, id) : "",
+        "note" => record_note(kb, id), "updated" => r.updated_at, "obsidian" => r.source == "obsidian" && holds(kb, caller, id) ? obsidian_link(kb, id) : "",
         "projects" => [Dict("key" => k, "name" => get(titles, k, k)) for k in document_projects(kb, id)],
         "summary" => summary, "topics" => topics, "read" => !ismissing(scalar(kb, "SELECT 1 FROM parses WHERE paper_id = ?", (p.id,))),
         "sections" => sections,
@@ -75,7 +76,7 @@ function record_site_response(kb::KB, caller::Caller, path::AbstractString; req:
     rows = query(kb, "SELECT * FROM papers WHERE doc_id = ? AND $(kind_in(RECORD))", (m[:slug],))
     (isempty(rows) || !document_visible(kb, caller, first(rows).doc_id)) && return not_found_page(kb.config)
     p = first(rows)
-    what == :page_data && return live_data_response(record_page_json(kb, p))
+    what == :page_data && return live_data_response(record_page_json(kb, p, caller))
     return live_page_response(kb, "records", "kb/records/$(p.doc_id)", what, m; req)
 end
 

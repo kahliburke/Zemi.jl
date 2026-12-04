@@ -136,7 +136,9 @@ const PERSON_COLUMNS = (("tasks", "assignee"), ("task_events", "to_person"), ("t
 Make the account of whoever runs `kb` for themselves (see [`owner`](@ref)), or take the one with
 `email`: an admin, and a maintainer of every project. The work its person was given by name (tasks
 assigned, questions asked of them) is theirs by account from then on, and the documents read from
-their library (`people/local`) are held for them. Returns its id.
+their library (`people/local`) are held for them: those of a kind with access linked to no project
+(a vault's notes) private to them, as they are read for a person (see [`bring_in!`](@ref)). Returns
+its id.
 
 What they wrote, named by their name (`by_person`), is theirs by account too, and shows the name the
 account has (see [`named_now`](@ref)).
@@ -155,7 +157,11 @@ function make_owner!(kb::KB; name::AbstractString = owner_identity().name, email
         foreach(((t, col),) -> execute!(kb, "UPDATE $t SET $col = ? WHERE $col = ?", (email, name)), PERSON_COLUMNS)
         execute!(kb, """INSERT OR IGNORE INTO project_members (project_id, user_id, role, added_at, added_by)
                         SELECT id, ?, 'maintainer', ?, ? FROM projects""", (uid, now_iso(), name))
-        foreach(d -> hold_document!(kb, d, uid), space_documents(kb, "people/local"))
+        for d in space_documents(kb, "people/local")
+            hold_document!(kb, d, uid)
+            something(document_kind(d), PAPER).access && isempty(document_projects(kb, d)) &&
+                execute!(kb, "UPDATE papers SET access = 'private' WHERE doc_id = ? AND access = 'projects'", (d,))
+        end
     end
     return id[]
 end

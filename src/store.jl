@@ -73,6 +73,7 @@ function open_kb(config::Config = load_config())
     end
     migrate!(kb)
     rekey_pdf_summaries!(kb)
+    keep_notes_private!(kb)
     if !isempty(config.base_set) && isfile(config.base_set) && scalar(kb, "SELECT count(*) FROM papers") == 0
         @info "Seeding the new knowledge base from $(config.base_set)" papers = seed!(kb, config.base_set)
     end
