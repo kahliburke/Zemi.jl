@@ -16,6 +16,11 @@
   the project as far as it asks (`access = :view`, or contributors by default), over `/mcp` and to
   the project's Agent panel. The hubs' catalogs are kept, so the tools are served while a hub sleeps.
 
+## 0.6.1 (2026-12-04)
+
+- **Vault notes**: notes read from a person's Obsidian vault before they had an account are private
+  to them, as notes read since are. A note's Open in Obsidian button is shown to its person alone.
+
 ## 0.6.0 (2026-12-02)
 
 ### Breaking
