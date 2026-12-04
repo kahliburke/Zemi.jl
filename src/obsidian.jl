@@ -39,6 +39,19 @@ Base.@kwdef struct VaultConfig
     vault::String = ""
 end
 
+"""
+    keep_notes_private!(kb)
+
+Make each vault note held for someone and linked to no project private to its holders, as a note read
+for a person is (see [`bring_in!`](@ref)). Run as the knowledge base opens, for notes read before
+their person had an account.
+"""
+keep_notes_private!(kb::KB) =
+    execute!(kb, """UPDATE papers SET access = 'private'
+                    WHERE access = 'projects' AND id IN (SELECT paper_id FROM records WHERE source = 'obsidian')
+                      AND EXISTS (SELECT 1 FROM document_holders h WHERE h.paper_id = papers.id)
+                      AND NOT EXISTS (SELECT 1 FROM document_projects d WHERE d.paper_id = papers.id)""")
+
 "A path in the vault as notes are keyed and folders compared: with `/`, in Unicode's composed form."
 vault_path(p::AbstractString) = Base.Unicode.normalize(join(filter(!isempty, split(replace(String(p), '\\' => '/'), '/')), '/'), :NFC)
 

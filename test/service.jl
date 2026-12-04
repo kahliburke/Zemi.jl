@@ -10,6 +10,10 @@
         t = K.create_task!(kb, "BE", "Read the survey"; by = me)
         foreach(sql -> K.execute!(kb, sql), ("DELETE FROM users", "DELETE FROM kv WHERE key = 'owner'"))   # as before accounts
         K.execute!(kb, "UPDATE tasks SET assignee = 'Rowan' WHERE id = ?", (K.task_ref(kb, t),))
+        # A note of their vault read then, for no one: open to whoever manages documents.
+        n, _ = K.put_record!(kb, "obsidian", (; key = "people/local/Notes/Diary.md", title = "Diary", date = "2026-11-01",
+                                              sections = [(heading = "Diary", text = "Mine.")]); read = false)
+        @test K.scalar(kb, "SELECT access FROM papers WHERE doc_id = ?", (n,)) == "projects"
         # Asked for, the account is made: theirs by the name and email git (here, the tests) gives.
         o = K.owner(kb)
         @test (o.name, o.email) == ("Rowan", "rowan@example.org") && K.owner(kb) == o                 # made once
@@ -23,9 +27,15 @@
         @test q == ("person", "rowan@example.org")
         K.create_project!(kb, "After"; key = "AF", owner = c.user_id, by = me)
         @test K.in_project(kb, o.id, "AF")
-        # In a shared service no one runs it for themselves: the local caller is the service's own.
+        # Their vault's note is theirs alone from then on.
+        @test K.document_holders(kb, n) == [o.id] && K.scalar(kb, "SELECT access FROM papers WHERE doc_id = ?", (n,)) == "private"
+        # In a shared service no one runs it for themselves: the local caller is the service's own. Their note is
+        # still theirs alone, hidden from an admin too.
         K.SHARED_MODE[] = true
         @test K.owner(kb) === nothing && K.local_caller(kb).user_id === nothing
+        admin = K.Caller(o.id + 1, "Bea", "bea@example.org", Set(K.PERMISSION_NAMES), :session, nothing)
+        @test !K.document_visible(kb, admin, n) && n in K.unfound_documents(kb, admin)
+        @test K.document_visible(kb, K.Caller(o.id, o.name, o.email, Set(["read"]), :session, nothing), n)
     finally
         K.SHARED_MODE[] = false
         close(kb)
