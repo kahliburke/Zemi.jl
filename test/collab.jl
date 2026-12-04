@@ -724,10 +724,11 @@ end
     @test u[1] == "--rm" && last(u) == "/scripts/setup.jl" && !any(x -> occursin(":8795", x), u)
     # A stand-in for Docker and the hub.
     calls, status, up, made, built = Vector{String}[], Ref(""), Ref(false), Ref(""), Ref(false)
-    people, busy = Ref(String[]), Ref(false)
+    people, busy, steps = Ref(String[]), Ref(false), Symbol[]
     ok = (; ok = true, out = "", err = "")
     K.DOCKER[] = function (args)
         push!(calls, args)
+        push!(steps, K.hub_step("RF").step)
         args[1] == "inspect" && return (; ok = !isempty(status[]), out = status[] * " " * made[] * "\n", err = "")
         args[1:2] == ["image", "inspect"] && return (; ok = built[], out = "", err = "")
         args[1] == "build" && (built[] = true)
@@ -770,7 +771,7 @@ end
         # The first time, the hub's image is built too, tagged by its Dockerfile.
         @test [c[1] for c in calls] == ["image", "image", "build", "run", "inspect", "run"]
         @test calls[3][3] == K.hub_image(hc) && startswith(K.hub_image(hc), "zemi-slate-hub:") && "/scripts/setup.jl" in calls[4]
-        @test calls[6][2] == "-d" && K.hub_image(hc) in calls[6]
+        @test calls[6][2] == "-d" && K.hub_image(hc) in calls[6] && steps[3] == :image
         ready = K.JSON.parse(String(go(req("/hosted/ready?project=RF")).body))
         @test ready["ready"] && ready["state"] == "up"
         # Up, entering goes on to the hub, and its cookie passes the check.
@@ -794,9 +795,11 @@ end
         @test asleep.status == 302 && occursin("/hosted/enter?to=" * K.HTTP.escapeuri("https://$host/n/table"), K.HTTP.header(asleep, "Location"))
         @test check("application/json").status == 503
         # Started again, the container it has is started, and its environment is not built again.
-        empty!(calls)
+        empty!(calls); empty!(steps)
         wait(K.start_hub!(kb, "RF"))
         @test [c[1] for c in calls] == ["image", "inspect", "start"] && K.hub_state("RF").state == :up
+        # The image built, a start does not show building it.
+        @test !(:image in steps)
         # A container made from another image is made again from the one run now.
         made[] = "julia:1.13"; empty!(calls)
         wait(K.start_hub!(kb, "RF"))

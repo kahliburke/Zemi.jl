@@ -115,9 +115,9 @@ const HUB_LOCK = ReentrantLock()
 # `:environment` (building it, the first time only), `:container`,
 # then `:loading` (the hub loading in its container), and when the start began.
 const HUB_STEPS = Dict{String,NamedTuple}()     # project → (; step, began)
-_hub_step!(project, step) = lock(() -> (HUB_STEPS[String(project)] = (; step, began = step === :image ? time() :
+_hub_step!(project, step; start = false) = lock(() -> (HUB_STEPS[String(project)] = (; step, began = start ? time() :
                                          get(HUB_STEPS, String(project), (; began = time())).began)), HUB_LOCK)
-hub_step(project::AbstractString) = lock(() -> get(HUB_STEPS, String(project), (; step = :image, began = time())), HUB_LOCK)
+hub_step(project::AbstractString) = lock(() -> get(HUB_STEPS, String(project), (; step = :folder, began = time())), HUB_LOCK)
 
 """
     hub_log_line(hc, project, step) -> String
@@ -256,8 +256,9 @@ function start_hub!(kb::KB, project::AbstractString)
     go || return nothing
     return Threads.@spawn try
         hc = s.containers
-        _hub_step!(p, :image)
-        if hub_image_missing(hc)
+        build = hub_image_missing(hc)
+        _hub_step!(p, build ? :image : :folder; start = true)
+        if build
             _hub_state!(p, :preparing)
             hub_image!(hc)
             _hub_state!(p, :starting)
