@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.6.1 (2026-12-04)
+
+- **Vault notes**: notes read from a person's Obsidian vault before they had an account are private
+  to them, as notes read since are. A note's Open in Obsidian button is shown to its person alone.
+
 ## 0.6.0 (2026-12-02)
 
 ### Breaking
