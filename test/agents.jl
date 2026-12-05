@@ -1067,6 +1067,20 @@ end
     @test serve("POST", "/oauth/register"; body = K.JSON.json(Dict("client_name" => "Claude",
                                                                   "redirect_uris" => ["https://elsewhere.example/cb"]))).status == 400
     @test serve("POST", "/oauth/register"; body = K.JSON.json(Dict("redirect_uris" => ["http://localhost:4567/callback"]))).status == 201
+    # An editor asks for its own site's addresses beside this machine's: those are left out, and
+    # the registration lists what is kept.
+    editor = ["https://insiders.vscode.dev/redirect", "https://vscode.dev/redirect", "http://127.0.0.1/", "http://127.0.0.1:33418/"]
+    r = serve("POST", "/oauth/register"; body = K.JSON.json(Dict("client_name" => "Editor", "redirect_uris" => editor)))
+    @test r.status == 201 && js(r)["redirect_uris"] == ["http://127.0.0.1/", "http://127.0.0.1:33418/"]
+    ed = js(r)["client_id"]
+    ask(uri) = serve("GET", "/oauth/authorize?" * HTTP.escapeuri(["response_type" => "code", "client_id" => ed, "redirect_uri" => uri,
+        "code_challenge" => K.pkce_challenge("v"^43), "code_challenge_method" => "S256"]))
+    @test ask("https://vscode.dev/redirect").status == 400                 # left out, so never registered
+    @test ask("http://127.0.0.1:33418/").status == 302
+    # Back to this machine on whatever port is free: the port is not part of the match (RFC 8252).
+    @test ask("http://127.0.0.1:50123/").status == 302
+    @test ask("http://localhost:33418/").status == 400                    # another host
+    @test ask("http://127.0.0.1:33418/elsewhere").status == 400           # another path
     back = "https://claude.ai/api/mcp/auth_callback"
     reg = serve("POST", "/oauth/register"; body = K.JSON.json(Dict("client_name" => "Claude", "redirect_uris" => [back])))
     @test reg.status == 201

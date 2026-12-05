@@ -23,6 +23,8 @@
   tutors (Kaimon 2.18). This includes GitHub Copilot's models, with OpenCode signed in to a paid
   Copilot plan.
 - Trying a model that times out names the timeout it hit.
+- An MCP client that registers addresses elsewhere beside one on this machine, as VS Code does, is
+  registered with the ones on this machine, and signs in on whichever port it listens on.
 
 ## 0.6.1 (2026-12-04)
 

@@ -126,12 +126,33 @@ someone's own, collecting the codes of those it tricks into connecting it.
 """
 const OAUTH_REDIRECT_HOSTS = ("claude.ai", "claude.com")
 
+"Whether `u` is an http address back to this machine, as a client running on it is sent back to."
+loopback_redirect(u::HTTP.URI) = u.scheme == "http" && u.host in ("localhost", "127.0.0.1", "[::1]", "::1")
+
 "A redirect address a client may register: https to `OAUTH_REDIRECT_HOSTS`, or http back to this machine (for local clients)."
 function allowed_redirect(uri::AbstractString)
     u = try HTTP.URI(uri) catch; return false end
     isempty(u.fragment) || return false
     u.scheme == "https" && lowercase(u.host) in OAUTH_REDIRECT_HOSTS && return true
-    return u.scheme == "http" && u.host in ("localhost", "127.0.0.1", "[::1]", "::1")
+    return loopback_redirect(u)
+end
+
+"""
+    registered_redirect(uri, registered) -> Bool
+
+Whether `uri` is one of the addresses a client `registered`: the same address, or for one back to
+this machine, the same but for its port (RFC 8252 §7.3), since a local client listens on whatever
+port is free when it signs in.
+"""
+function registered_redirect(uri::AbstractString, registered)
+    uri in registered && return true
+    u = try HTTP.URI(uri) catch; return false end
+    loopback_redirect(u) || return false
+    path(x) = isempty(x.path) ? "/" : x.path
+    return any(registered) do r
+        v = try HTTP.URI(r) catch; return false end
+        loopback_redirect(v) && v.host == u.host && path(v) == path(u) && v.query == u.query
+    end
 end
 
 tryparse_host(uri::AbstractString) = (u = try HTTP.URI(uri) catch; nothing end; u === nothing || isempty(u.host) ? nothing : u.host)
@@ -142,11 +163,17 @@ tryparse_host(uri::AbstractString) = (u = try HTTP.URI(uri) catch; nothing end; 
 Register a client (RFC 7591): `request` names it (`client_name`) and the addresses it is sent back
 to (`redirect_uris`). A public client, with no secret: PKCE is what binds a code to it. Returns the
 registration, with its `client_id`.
+
+Of the addresses asked for, those clients may be sent back to (see [`allowed_redirect`](@ref)) are
+registered and the others left out; the registration returned lists the ones kept. A client may
+ask for addresses of its own beside one back to this machine (an editor registers both and uses
+whichever the server keeps). One with none that may be kept is refused.
 """
 function register_client!(kb::KB, request::AbstractDict)
-    uris = get(request, "redirect_uris", nothing)
-    uris isa AbstractVector && !isempty(uris) && all(u -> u isa AbstractString && allowed_redirect(u), uris) ||
-        error("invalid_redirect_uri: give redirect_uris, each https to $(join(OAUTH_REDIRECT_HOSTS, " or ")), or http to localhost")
+    asked = get(request, "redirect_uris", nothing)
+    uris = asked isa AbstractVector ? String[u for u in asked if u isa AbstractString && allowed_redirect(u)] : String[]
+    isempty(uris) &&
+        error("invalid_redirect_uri: give redirect_uris, at least one https to $(join(OAUTH_REDIRECT_HOSTS, " or ")), or http to localhost")
     method = get(request, "token_endpoint_auth_method", "none")
     method == "none" || error("invalid_client_metadata: only public clients (token_endpoint_auth_method none)")
     name = strip(string(get(request, "client_name", "")))
@@ -154,7 +181,7 @@ function register_client!(kb::KB, request::AbstractDict)
     id = "zemic_" * first(new_secret(), 24)
     now = now_iso()
     execute!(kb, "INSERT INTO oauth_clients (client_id, name, redirect_uris, created_at) VALUES (?, ?, ?, ?)",
-             (id, name, JSON.json(String.(uris)), now))
+             (id, name, JSON.json(uris), now))
     return Dict("client_id" => id, "client_name" => name, "redirect_uris" => uris, "client_id_issued_at" => round(Int, time()),
                 "token_endpoint_auth_method" => "none", "grant_types" => ["authorization_code", "refresh_token"],
                 "response_types" => ["code"])
@@ -176,7 +203,7 @@ function authorization_request(kb::KB, params::AbstractDict; scopes = OAUTH_SCOP
     uri = get(params, "redirect_uri", "")
     registered = String.(JSON.parse(c.redirect_uris))
     isempty(uri) && length(registered) == 1 && (uri = only(registered))
-    uri in registered || error("That address is not one the client registered")
+    registered_redirect(uri, registered) || error("That address is not one the client registered")
     allowed_redirect(uri) || error("That address is not one clients may be sent back to")
     asked = strip(get(params, "scope", ""))
     scope = offered_scope(isempty(asked) ? "mcp" : asked, scopes)
