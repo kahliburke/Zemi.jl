@@ -15,6 +15,14 @@
   served as `<project>_<name>`, run in its notebook on the project's server, to the people who reach
   the project as far as it asks (`access = :view`, or contributors by default), over `/mcp` and to
   the project's Agent panel. The hubs' catalogs are kept, so the tools are served while a hub sleeps.
+- Requires Kaimon 2.18.
+
+### Fixes
+
+- An OpenCode agent reads and writes the files in its own folder, so it summarizes papers and
+  tutors (Kaimon 2.18). This includes GitHub Copilot's models, with OpenCode signed in to a paid
+  Copilot plan.
+- Trying a model that times out names the timeout it hit.
 
 ## 0.6.1 (2026-12-04)
 
