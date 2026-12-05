@@ -460,15 +460,18 @@ end
     @test took.read == read == ["2610.00011", "2610.00012"] && took.recorded == recorded == ["2610.00013"]
     @test ismissing(K.paper_id(kb, "2610.00014"))
     @test only(K.mentions(kb, "2610.00011")).source == "watch" && only(K.mentions(kb, "2610.00011")).message == "central: The group's own question."
+    # History is newest first, then relevance within the same second.
+    K.execute!(kb, """UPDATE watch SET taken_at = CASE WHEN relevance = 1 THEN '2026-10-10T10:00:01Z'
+                        ELSE '2026-10-10T10:00:00Z' END WHERE taken IS NOT NULL""")
     @test [(t.id, t.taken, t.read) for t in K.watch_taken(kb)][1:3] ==
-          [("2610.00011", "read", false), ("2610.00012", "read", false), ("2610.00013", "recorded", false)]
+          [("2610.00013", "recorded", false), ("2610.00011", "read", false), ("2610.00012", "read", false)]
     @test isempty(K.take_watched!(kb; read_in_full = (ids, _) -> error("again"), record = ids -> error("again")).read)   # each once
     # Taken in, they are still the paper of the day's candidates; their pages say how they came.
     @test [c.id for c in K.daily_candidates(kb)][1:2] == ["2610.00011", "2610.00012"]
     K.execute!(kb, "UPDATE papers SET metadata_at = ?, title = 'Paper 2610.00011' WHERE doc_id = '2610.00011'", (K.now_iso(),))
     post = only(K.paper_json(K.site_paper(kb, "2610.00011"; related = false))["posts"])
-    @test (post["where"], post["rating"], post["reason"]) == ("Added from the arXiv watch", "central", "The group's own question.")
-    @test K.watch_taken_json(kb)[1]["slug"] == K.page_slug("2610.00011")
+    @test (post["where"], post["rating"], post["reason"]) == ("Added from the paper watch", "central", "The group's own question.")
+    @test K.watch_taken_json(kb)[1]["slug"] == K.page_slug("2610.00013")
     # Removed, it leaves the list and is not taken in again.
     K.remove_paper!(kb, "2610.00013")
     @test "2610.00013" ∉ [t.id for t in K.watch_taken(kb)]
@@ -956,6 +959,99 @@ end
         @test only(ingest!(kb, [id]; classify = false, layers = Layer[])).ok
         @test !any(r -> r.target == "old-failure", rows())
     finally
+        close(kb)
+    end
+end
+
+@zset "automatic watch reading budget" begin
+    c = temp_config(layers = Layer[], watch_daily_reads = 1, watch_weekly_reads = 2)
+    kb = open_kb(c)
+    for (id, rating) in [("2610.00001", 2), ("2610.00002", 3)]
+        K.execute!(kb, """INSERT INTO watch (doc_id, title, authors, abstract, published, category, score,
+            nearest, found_at, relevance) VALUES (?, ?, '[]', '', '2001-01-01', '', 1, '[]', ?, ?)""", (id, id, K.now_iso(), rating))
+    end
+    monday = K.Date(2026, 11, 23)
+    take(day) = K.take_watched!(kb; today = () -> day, read_in_full = (ids, step) -> true, record = ids -> nothing)
+    @test take(monday) == (; read = ["2610.00002"], recorded = ["2610.00001"])
+    close(kb)
+    kb = open_kb(c)
+    @test isempty(take(monday).read)
+    @test K.reserve_watch_read!(kb, "daily"; day = monday + K.Day(1))
+    @test !K.reserve_watch_read!(kb, "watch"; day = monday + K.Day(2))
+    @test take(monday + K.Week(1)).read == ["2610.00001"]
+    @test isempty(take(monday + K.Week(1)).read)
+    @test only(K.mentions(kb, "2610.00001")).source == "watch"
+    close(kb)
+end
+
+@zset "OpenAlex paper watch" begin
+    kb = open_kb(temp_config(layers = Layer[], watch_citing_library = true))
+    add_papers!(kb, ["2610.10001", "2610.10002"])
+    K.execute!(kb, "UPDATE papers SET access = 'private' WHERE doc_id = '2610.10002'")
+    calls = []
+    work = Dict("id" => "https://openalex.org/W123", "doi" => "https://doi.org/10.1234/example",
+                "title" => "Coral growth", "type" => "article", "publication_date" => "2026-10-01",
+                "publication_year" => 2026, "abstract_inverted_index" => Dict("Corals" => [0]), "biblio" => nothing,
+                "primary_location" => nothing, "authorships" => [], "locations" => [], "referenced_works" => ["https://openalex.org/W99"])
+    function page(params; contact)
+        q = Dict(params)
+        push!(calls, q)
+        startswith(q["filter"], "doi:") && return Dict("results" => [Dict("id" => "https://openalex.org/W99", "doi" => "10.48550/arxiv.2610.10001")])
+        next = q["cursor"] == "*" ? "next" : nothing
+        return Dict("meta" => Dict("next_cursor" => next), "results" => next === nothing ? [] : [work])
+    end
+    candidates = K.openalex_watch(kb, K.Date(2026, 9, 27); page)
+    @test K.watch_library_dois(kb) == ["10.48550/arxiv.2610.10001"]
+    @test length(candidates) == 1
+    @test all(q -> !occursin("author.", q["filter"]), calls)
+    @test any(q -> get(q, "cursor", "") == "next", calls)
+    @test all(q -> !occursin("2610.10002", q["filter"]), calls)
+    @test last(candidates).origins == ["Cites 10.48550/arxiv.2610.10001"]
+    # An arXiv category and the OpenAlex citation filter all found the same paper.
+    item = merge(first(candidates), (; doc_id = "2610.10003", origins = ["arXiv: example"]))
+    place(c, items, progress) = [(; m, near = [], u = [1.0], area = missing, fit = missing, score = 0.5) for m in items]
+    @test K.place_watch_candidates!(kb, [item; candidates]; place) == 1
+    @test length(only(K.watched(kb)).origins) == 2
+    @test K.place_watch_candidates!(kb, candidates; place = (args...) -> error("embedded twice")) == 0
+    # A closed DOI stays a resource, even when the judge asked for a full read.
+    K.execute!(kb, "DELETE FROM watch")
+    @test K.place_watch_candidates!(kb, candidates; place) == 1
+    K.execute!(kb, "UPDATE watch SET relevance = 3")
+    old = K.DOI_RESOURCE[]
+    oldsearch = K.ARXIV_TITLE_SEARCH[]
+    try
+        K.DOI_RESOURCE[] = (d; contact) -> K.Resource(; key = d, doi = d, title = "Coral growth")
+        K.ARXIV_TITLE_SEARCH[] = (args...) -> K.PaperMeta[]
+        result = K.take_watched!(kb; read_in_full = (args...) -> error("closed DOI charged"), record = ids -> nothing)
+        @test isempty(result.read) && K.is_resource(only(result.recorded))
+        @test isempty(K.query(kb, "SELECT key FROM kv WHERE key LIKE 'watch_reads/%'"))
+        @test only(K.watch_taken(kb)).id == only(result.recorded)
+        linked = K.watch_work(merge(work, Dict("id" => "https://openalex.org/W456", "doi" => nothing)), "Cites the library")
+        @test K.place_watch_candidates!(kb, [linked]; place) == 1
+        @test only(K.watch_json(kb))["work_id"] == "https://openalex.org/W456"
+        K.execute!(kb, "UPDATE watch SET relevance = 3 WHERE doc_id = ?", (linked.doc_id,))
+        @test K.take_watched!(kb; read_in_full = (args...) -> error("resource charged"), record = ids -> nothing).recorded == [linked.doc_id]
+        @test K.resource_row(kb, linked.doc_id).url == "https://openalex.org/W456"
+        @test isempty(K.query(kb, "SELECT key FROM kv WHERE key LIKE 'watch_reads/%'"))
+        # A DOI that unexpectedly resolves to an existing private arXiv paper must not share it.
+        oldcopies = K.DOI_COPIES[]
+        try
+            K.DOI_COPIES[] = (d; contact) -> (; arxiv = "2610.10002", pdfs = String[])
+            private_doi = merge(first(candidates), (; doc_id = "10.1234/private", doi = "10.1234/private", work_id = nothing))
+            @test K.place_watch_candidates!(kb, [private_doi]; place) == 1
+            K.execute!(kb, "UPDATE watch SET relevance = 3 WHERE doc_id = '10.1234/private'")
+            @test isempty(K.take_watched!(kb; read_in_full = (args...) -> error("private read")).read)
+            @test K.scalar(kb, "SELECT access FROM papers WHERE doc_id = '2610.10002'") == "private"
+            K.execute!(kb, """INSERT INTO watch (doc_id, title, authors, abstract, published, category, score, nearest,
+                found_at, relevance, taken) VALUES ('2610.10002','Private','[]','','2001-01-01','',1,'[]',?,3,'deferred')""", (K.now_iso(),))
+            @test isempty(K.take_watched!(kb; read_in_full = (args...) -> error("private queued paper")).read)
+            @test all(p -> p.id != "2610.10002", K.daily_candidates(kb))
+        finally
+            K.DOI_COPIES[] = oldcopies
+        end
+    finally
+        K.DOI_RESOURCE[] = old
+        K.ARXIV_TITLE_SEARCH[] = oldsearch
         close(kb)
     end
 end

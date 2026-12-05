@@ -135,6 +135,10 @@ or not, with everything made from it. What they contributed stays the group's, a
 for others too stays theirs. Returns how many files and documents went.
 """
 function remove_library!(kb::KB, uid::Integer)
+    lock(feed_lock(uid)) do
+        execute!(kb, "DELETE FROM personal_feeds WHERE user_id = ?", (uid,))
+        execute!(kb, "DELETE FROM personal_reading_sources WHERE user_id = ?", (uid,))
+    end
     space = "people/$uid"
     files = library_files(kb, space)
     foreach(f -> delete_library_file!(kb, space, f.path), files)

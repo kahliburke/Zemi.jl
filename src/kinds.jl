@@ -196,6 +196,10 @@ the open.
 literature_sql(; on::AbstractString = "", closed::Bool = false) =
     closed ? kind_in(k -> k.literature; on) : "($(kind_in(k -> k.literature; on)) AND $(open_sql(; on)))"
 
+"Open literature held by the group, excluding personal originals even after sharing visibility."
+group_literature_sql() = """$(literature_sql(on = "p"))
+    AND NOT EXISTS (SELECT 1 FROM document_holders h WHERE h.paper_id = p.id)"""
+
 "SQL true of a row of `papers` open to every reader (see document_access.jl); `on` its table's alias."
 open_sql(; on::AbstractString = "") = "$(isempty(on) ? "" : on * ".")access = 'open'"
 

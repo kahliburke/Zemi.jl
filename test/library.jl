@@ -1044,3 +1044,177 @@ end
         close(kb)
     end
 end
+
+@zset "personal RSS and Atom feeds" begin
+    sh = shared_config(sign_up = :open, default_role = "Learner")
+    kb = open_kb(temp_config(shared = sh, layers = Layer[]))
+    K.ensure_roles!(kb)
+    user(email) = K.sign_in!(kb, sh, "Campus", email; email, verified = true)
+    ada, bea = user("ada@example.org"), user("bea@example.org")
+    caller(u) = K.session_caller(kb, K.start_session!(kb, u, sh))
+    a, b = caller(ada), caller(bea)
+    url = "https://journal.example.org/feed"
+    rss = """<rss xmlns:dc="urn:dc"><channel><item><title>Field notes</title><guid>article-1</guid>
+        <link>https://journal.example.org/field-notes</link><dc:creator>A. Example</dc:creator>
+        <description>From the field.</description></item></channel></rss>"""
+    atom = """<feed xmlns="http://www.w3.org/2005/Atom"><entry><id>tag:example.org,2026:7</id>
+        <title>New work</title><link href="/works/7"/><published>2026-11-27T12:00:00Z</published></entry></feed>"""
+    request(c, path, body) = K.handle(kb, K.HTTP.Request("POST", path, ["Content-Type" => "application/json"], K.JSON.json(body)), c)
+    poll(fetch) = (r = K.SourceRun(kb, K.registered_source("feeds")); K.poll_personal_feeds(r; fetch); r)
+    due() = K.execute!(kb, "UPDATE personal_feeds SET checked = NULL")
+    saved = K.READ_PUT[]
+    K.READ_PUT[] = false
+    try
+        @test request(a, "/api/library/feeds", (; url)).status == 200
+        K.follow_feed!(kb, ada, url)
+        id = only(K.personal_feeds(kb, ada))["id"]
+        @test isempty(K.library_overview(kb, b)["feeds"])
+        @test request(b, "/api/library/feeds/$id/remove", (;)).status == 200
+        @test only(K.personal_feeds(kb, ada))["id"] == id
+        K.follow_feed!(kb, bea, url)
+        first_run = poll(u -> (; xml = rss, url = u))
+        @test first_run.added == 2 && isempty(first_run.touched)
+        mine, theirs = only(K.held_documents(kb, ada)), only(K.held_documents(kb, bea))
+        @test mine != theirs && K.document_visible(kb, a, mine) && !K.document_visible(kb, b, mine)
+        @test mine in K.closed_documents(kb) && theirs in K.closed_documents(kb)
+        @test poll(u -> error("already checked")).added == 0
+        due()
+        @test poll(u -> (; xml = rss, url = u)).skipped == 2
+        due()
+        revised = replace(rss, "</item>" => "<dc:identifier>doi:10.1234/field</dc:identifier></item>",
+                          "/field-notes" => "/updated-location")
+        @test poll(u -> (; xml = revised, url = u)).changed == 2
+        @test only(K.held_documents(kb, ada)) == mine && occursin("10.1234/field", K.JSON.json(K.record_document(kb, mine)))
+        @test_throws "No document" K.contribute_document!(kb, b, mine)
+        copyid = K.contribute_document!(kb, a, mine)
+        reading = K.READING.job[]
+        reading === nothing || wait(reading)
+        @test copyid != mine && K.document_visible(kb, b, copyid) && !K.document_visible(kb, b, mine)
+        K.unfollow_feed!(kb, ada, id)
+        @test isempty(K.personal_feeds(kb, ada)) && mine in K.held_documents(kb, ada)
+        due()
+        @test poll(u -> (; xml = atom, url = u)).added == 1
+        entry = only(K.feed_records(atom, url))
+        @test entry.url == "https://journal.example.org/works/7" && entry.date == K.Date(2026, 11, 27)
+        due()
+        poll(u -> error("unavailable"))
+        @test only(K.personal_feeds(kb, bea))["failed"]
+        # Unfollowing while an HTTP request is in flight discards its response.
+        due()
+        raced = poll() do u
+            K.unfollow_feed!(kb, bea, only(K.personal_feeds(kb, bea))["id"])
+            (; xml = replace(atom, "2026:7" => "2026:8"), url = u)
+        end
+        @test raced.added == 0
+        @test length(K.held_documents(kb, bea)) == 2
+        K.follow_feed!(kb, bea, url)
+        K.remove_library!(kb, bea)
+        @test isempty(K.personal_feeds(kb, bea)) && !ismissing(K.paper_id(kb, copyid))
+        @test K.scalar(kb, "SELECT count(*) FROM watch") == 0
+        @test_throws ErrorException K.feed_records("<!DOCTYPE rss><rss/>", url)
+        @test_throws ErrorException K.feed_url("file:///example")
+        @test_throws ErrorException K.feed_url("https://x@example.org/rss")
+        for ip in ("127.0.0.1", "10.0.0.1", "169.254.1.1", "::1", "fd00::1", "::ffff:127.0.0.1")
+            @test !K.feed_public(parse(K.Sockets.IPAddr, ip))
+        end
+    finally
+        K.READ_PUT[] = saved
+        close(kb)
+    end
+end
+
+@zset "personal OpenAlex follows" begin
+    sh = shared_config(sign_up = :open, default_role = "Learner")
+    kb = open_kb(temp_config(shared = sh, layers = Layer[]))
+    K.ensure_roles!(kb)
+    user(email) = K.sign_in!(kb, sh, "Campus", email; email, verified = true)
+    ada, bea = user("ada@example.org"), user("bea@example.org")
+    caller(u) = K.session_caller(kb, K.start_session!(kb, u, sh))
+    a, b = caller(ada), caller(bea)
+    source = "openalex-follows"
+    save(c, selection) = K.handle(kb, K.HTTP.Request("POST", "/api/library/reading/$source",
+        ["Content-Type" => "application/json"], K.JSON.json((; selection, user_id = ada))), c)
+    work = Dict("id" => "https://openalex.org/W123", "title" => "Field report", "doi" => nothing,
+                "type" => "article", "publication_date" => nothing, "publication_year" => nothing,
+                "authorships" => [], "abstract_inverted_index" => nothing, "primary_location" => nothing,
+                "biblio" => nothing, "locations" => [])
+    filters = String[]
+    page(params; contact) = (push!(filters, Dict(params)["filter"]); Dict("results" => [work]))
+    fetch(c, values, stop) = K.followed_openalex(c, values, stop; page)
+    poll(f) = (r = K.SourceRun(kb, K.registered_source(source)); K.poll_personal_reading(r, f); r)
+    saved = K.READ_PUT[]
+    K.READ_PUT[] = false
+    try
+        @test save(a, ["S123", "0000-0002-1825-0097"]).status == 200
+        @test save(b, ["A234"]).status == 200
+        @test K.library_overview(kb, b)["openalex_follows"].selection == ["A234"]
+        @test length(K.library_overview(kb, a)["openalex_follows"].selection) == 2
+        @test_throws ErrorException K.openalex_selection(["author name"])
+        first_run = poll(fetch)
+        @test first_run.added == 2 && isempty(first_run.touched)
+        @test any(startswith("author.orcid:"), filters) && any(startswith("primary_location.source.id:"), filters)
+        mine = only(K.held_documents(kb, ada))
+        @test !K.document_visible(kb, b, mine) && only(K.held_documents(kb, bea)) != mine
+        @test poll(fetch).added == 0
+        K.execute!(kb, "UPDATE personal_reading_sources SET checked = NULL")
+        @test poll(fetch).skipped == 2
+        copyid = K.contribute_document!(kb, a, mine)
+        reading = K.READING.job[]
+        reading === nothing || wait(reading)
+        @test K.document_visible(kb, b, copyid)
+        K.execute!(kb, "UPDATE personal_reading_sources SET checked = NULL WHERE user_id = ?", (ada,))
+        @test poll((c, v, stop) -> (save(a, []); fetch(c, v, stop))).skipped == 0
+        @test isempty(K.reading_settings(kb, ada, source).selection)
+        K.remove_library!(kb, bea)
+        @test isempty(K.reading_settings(kb, bea, source).selection)
+        @test K.scalar(kb, "SELECT count(*) FROM watch") == 0
+    finally
+        K.READ_PUT[] = saved
+        close(kb)
+    end
+end
+
+@zset "personal Semantic Scholar recommendations" begin
+    sh = shared_config(sign_up = :open, default_role = "Learner")
+    kb = open_kb(temp_config(shared = sh, layers = Layer[]))
+    K.ensure_roles!(kb)
+    user(email) = K.sign_in!(kb, sh, "Campus", email; email, verified = true)
+    ada, bea = user("ada@example.org"), user("bea@example.org")
+    caller(u) = K.session_caller(kb, K.start_session!(kb, u, sh))
+    a, b = caller(ada), caller(bea)
+    source = "s2-recommendations"
+    save(c, selection) = K.handle(kb, K.HTTP.Request("POST", "/api/library/reading/$source",
+        ["Content-Type" => "application/json"], K.JSON.json((; selection, user_id = ada))), c)
+    requests = []
+    function post(seeds; key, limit)
+        push!(requests, seeds)
+        @test limit == 10
+        Dict("recommendedPapers" => [Dict("paperId" => repeat("a", 40), "title" => "Field report")])
+    end
+    fetch(c, values, stop) = K.personal_recommendations(c, values, stop; post)
+    poll() = (r = K.SourceRun(kb, K.registered_source(source)); K.poll_personal_reading(r, fetch); r)
+    saved = K.READ_PUT[]
+    K.READ_PUT[] = false
+    try
+        @test save(a, ["2401.00001", "-10.1234/reef"]).status == 200
+        @test isempty(K.library_overview(kb, b)["recommendations"].selection)
+        @test save(b, ["CorpusId:1234"]).status == 200
+        @test_throws ErrorException K.recommendation_selection(["-CorpusId:1234"])
+        @test_throws ErrorException K.recommendation_selection(["2401.00001", "-ARXIV:2401.00001"])
+        @test_throws ErrorException K.recommendation_selection(["an arbitrary title"])
+        first_run = poll()
+        @test first_run.added == 2 && isempty(first_run.touched)
+        @test requests == [(; positive = ["ARXIV:2401.00001"], negative = ["DOI:10.1234/reef"]),
+                           (; positive = ["CorpusId:1234"], negative = String[])]
+        mine = only(K.held_documents(kb, ada))
+        @test only(K.held_documents(kb, bea)) != mine && !K.document_visible(kb, b, mine)
+        K.execute!(kb, "UPDATE personal_reading_sources SET checked = NULL")
+        @test poll().skipped == 2
+        @test save(a, []).status == 200
+        @test isempty(K.reading_settings(kb, ada, source).selection) && mine in K.held_documents(kb, ada)
+        @test K.scalar(kb, "SELECT count(*) FROM watch") == 0
+    finally
+        K.READ_PUT[] = saved
+        close(kb)
+    end
+end
