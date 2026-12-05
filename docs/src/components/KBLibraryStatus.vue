@@ -7,6 +7,7 @@
   Documents page.
 -->
 <script setup lang="ts">
+import KBReadingSource, { type ReadingSettings } from './KBReadingSource.vue'
 import KBNeedsService from './KBNeedsService.vue'
 import { ref, computed, onMounted, onUnmounted } from 'vue'
 import { mode, connect, can, shared, getJSON, post, api } from './kbApi'
@@ -20,7 +21,8 @@ type Connection = { id: number; name: string; created_at: string; last_used: str
 // zemi connect on the machine that runs the knowledge base for one person: who syncs (the knowledge
 // base, zemi connect, or no one now), when it last looked, and each folder's state.
 type ThisMachine = { by: string; updated: string; paused: boolean; error: string; folders: { name: string; state: string; message: string }[] }
-type Library = { folders: Folder[]; used: number; limit: number; reading: boolean; connections: Connection[]; this_machine: ThisMachine | null }
+type Feed = { id: number; url: string; checked: string | null; failed: boolean }
+type Library = { openalex_follows?: ReadingSettings | null; feeds?: Feed[] | null; folders: Folder[]; used: number; limit: number; reading: boolean; connections: Connection[]; this_machine: ThisMachine | null }
 
 const lib = ref<Library | null>(null)
 const error = ref('')
@@ -38,6 +40,20 @@ onMounted(async () => {
   timer = setInterval(() => { ticks++; if (lib.value?.reading || ticks % 6 === 0) load() }, 5000)
 })
 onUnmounted(() => clearInterval(timer))
+
+const feedUrl = ref('')
+const savingFeed = ref(false)
+async function changeFeed(feed?: Feed) {
+  if (!lib.value || savingFeed.value) return
+  savingFeed.value = true
+  error.value = ''
+  try {
+    const path = feed ? `/api/library/feeds/${feed.id}/remove` : '/api/library/feeds'
+    lib.value.feeds = await post(path, JSON.stringify(feed ? {} : { url: feedUrl.value.trim() }))
+    if (!feed) feedUrl.value = ''
+  } catch (e: any) { error.value = e.message }
+  finally { savingFeed.value = false }
+}
 
 async function disconnect(c: Connection) {
   if (!confirm(`Sign out ${machine(c)}? It stops syncing until it signs in again.`)) return
@@ -102,6 +118,29 @@ const unsettled = computed(() => (local.value?.folders ?? []).filter(f => f.stat
           </details>
         </template>
 
+        <section v-if="lib.feeds">
+          <h3>Reading feeds</h3>
+          <p>Articles arrive in <a :href="`${kbPage('manage')}?state=mine`">your documents</a>.
+            Choose Contribute there to give the group a copy.</p>
+          <form class="kbl-feed-form" @submit.prevent="changeFeed()">
+            <label>RSS or Atom URL <input v-model="feedUrl" type="url" required placeholder="https://…" /></label>
+            <button type="submit" class="kb-outline" :disabled="savingFeed || !feedUrl.trim()">Follow</button>
+          </form>
+          <ul v-if="lib.feeds.length" class="kbl-feeds">
+            <li v-for="f in lib.feeds" :key="f.id">
+              <span>{{ f.url }}</span>
+              <small>{{ f.failed ? 'Could not read feed' : f.checked ? 'Checked' : 'Waiting for first check' }}
+                <template v-if="f.checked"> · {{ when(f.checked) }}</template></small>
+              <button type="button" class="kb-outline" :disabled="savingFeed" @click="changeFeed(f)">Unfollow</button>
+            </li>
+          </ul>
+        </section>
+
+        <KBReadingSource v-if="lib.openalex_follows" source="openalex-follows" heading="Follow authors and venues"
+          label="OpenAlex author IDs, source IDs or ORCIDs (one per line)"
+          hint="Your identifiers are sent to OpenAlex. New articles arrive in your documents. Clear the list to stop following."
+          :settings="lib.openalex_follows" @saved="lib.openalex_follows = $event" />
+
         <template v-if="!shared">
           <h3>This machine</h3>
           <p v-if="!local" class="kb-dim">No folders synced by <code>zemi connect</code>.</p>
@@ -159,4 +198,7 @@ const unsettled = computed(() => (local.value?.folders ?? []).filter(f => f.stat
 .kbl-missing summary { cursor: pointer; }
 .kbl-missing ul { margin: 0.3rem 0 0; }
 .kbl-how code { overflow-wrap: anywhere; }
+.kbl-feed-form, .kbl-feeds li { display: flex; align-items: baseline; gap: .6rem; flex-wrap: wrap }
+.kbl-feeds { list-style: none; padding: 0 }
+.kbl-feeds li { margin: .5rem 0; overflow-wrap: anywhere }
 </style>

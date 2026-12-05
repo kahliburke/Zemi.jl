@@ -265,6 +265,19 @@ A library is read by what is in it: [PDFs](#PDFs) as documents, [Obsidian vaults
 as notes, and [bibliographies](#Bibliographies) (`.bib` files) entry by entry, each entry as the
 document it names.
 
+### Reading feeds
+
+In **Your library → Reading feeds**, paste a public RSS or Atom URL and select
+**Follow**. The first check is normally within five minutes. Each subscription
+is then checked hourly while the service runs. The feed list shows its last check
+and whether it succeeded.
+
+Open **Documents → Mine** to read the entries. Each is a private record with the
+publisher's title, link and summary when available. Choose **Contribute** on a
+record to give the group a copy, or **Share** to change who can see your version.
+Following a feed uses no group paper-watch reading slots. Unfollowing stops
+updates and keeps the records already in your library.
+
 ### Syncing a folder
 
 `zemi connect` keeps a folder on your machine in step with your library: an Obsidian vault, a
@@ -594,3 +607,13 @@ there or paste an existing `media/<hash>/<name>` reference from that project and
 project**. This also works for attachments uploaded before the list was available. An agent can
 upload directly to the list by giving `media_upload` the project key. The file stays on the
 project even when no note links to it.
+
+### Following authors and venues
+
+In **Your library → Follow authors and venues**, enter an OpenAlex author ID
+(`A…`), a venue's source ID (`S…`), or an ORCID on each line. Zemi sends
+these identifiers to OpenAlex. Each daily check looks at the latest 50 works
+per selection published in the past 14 days. Results include works without a
+DOI. They arrive in **Documents → my library**. Use **Contribute** on a work
+to give the group a copy. Clearing the selection stops polling and keeps the
+documents you already received.

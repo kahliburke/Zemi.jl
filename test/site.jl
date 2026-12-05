@@ -364,7 +364,7 @@ end
         @test occursin("<KBPaperList by=\"month\" />", read(joinpath(site, nav.timeline), String))
         listed = Dict(r["id"] => r for r in K.JSON.parsefile(joinpath(public, "papers.json")))
         @test startswith(only(listed[id]["arrivals"])["text"], "uploaded by Ada") &&
-              startswith(only(listed["2609.00001"]["arrivals"])["text"], "added from the arXiv watch by Bea")
+              startswith(only(listed["2609.00001"]["arrivals"])["text"], "added from the paper watch by Bea")
         @test listed["2609.00001"]["category_title"] == "Atmospheric and oceanic physics"
         @test K.JSON.parsefile(joinpath(public, "kb-data", "topics", "physics-ao-ph.json"))["title"] == "Atmospheric and oceanic physics"
         @test read(joinpath(site, "topics", "physics-ao-ph.md"), String) == K.template_markdown("topics")
