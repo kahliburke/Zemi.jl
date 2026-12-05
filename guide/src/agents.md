@@ -52,10 +52,37 @@ gemini mcp add --scope user --transport http zemi https://kb.example.org/mcp
 
 Gemini asks to sign in when it first uses the server, or on `/mcp auth zemi`.
 
+### GitHub Copilot
+
+Copilot Chat in VS Code uses the tools in agent mode. Add the server to the workspace's
+`.vscode/mcp.json`, or to your own with the command MCP: Open User Configuration. VS Code's file
+names its servers under `servers`, not `mcpServers`:
+
+```json
+{
+  "servers": {
+    "zemi": { "type": "http", "url": "https://kb.example.org/mcp" }
+  }
+}
+```
+
+VS Code asks to sign in when it first starts the server. In the Copilot CLI:
+
+```
+copilot mcp add --transport http zemi https://kb.example.org/mcp
+```
+
+then `/mcp auth zemi` to sign in. With Copilot through an organization (Business or Enterprise), an
+administrator may have to allow MCP servers in Copilot first; the tools do not appear until then.
+
+Copilot can also be the model Zemi itself uses, through OpenCode: see
+[Models](models.md#GitHub-Copilot).
+
 ### Other clients
 
-Signing in sends a client back only to claude.ai, claude.com or `localhost`, so a client running
-on one's own machine signs in through OAuth with only the address:
+Signing in sends a client back only to claude.ai, claude.com or this machine (`localhost` or
+`127.0.0.1`, on any port), so a client running on one's own machine signs in through OAuth with only
+the address. Addresses elsewhere that a client registers beside these are left out:
 
 ```json
 {

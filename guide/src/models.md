@@ -63,6 +63,20 @@ a model named), which reads papers and codebases both:
 | Gemini   | `npm install -g @google/gemini-cli`              | running `gemini` once |
 | OpenCode | from [opencode.ai](https://opencode.ai)          | `opencode auth login` |
 
+### GitHub Copilot
+
+A GitHub Copilot plan runs Zemi's agents through OpenCode. Sign OpenCode in to it with
+`opencode auth login`, choosing GitHub Copilot, and approve the code it shows at
+github.com/login/device. Then choose OpenCode on the Configuration page with a Copilot model, such
+as `github-copilot/claude-sonnet-5.5`: `opencode models github-copilot` lists those the plan offers.
+Most of them take PDFs, so the agent reads each paper whole.
+
+- It needs a paid plan (Pro, Pro+, Business or Enterprise). Copilot Free offers OpenCode no models.
+- With Copilot through an organization, an administrator may have to allow its use in OpenCode.
+- Summarizing a library takes a share of the plan's monthly allowance.
+- The plan is one person's. A shared service's agents would all run on it, so a group's service
+  runs on an account of the group's own.
+
 ## Who does what
 
 The Configuration page's **Who does what** gives other jobs a model of their own; left empty, the
