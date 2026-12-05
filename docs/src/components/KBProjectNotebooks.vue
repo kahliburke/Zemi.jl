@@ -93,12 +93,11 @@ const diffLines = computed(() => (diff.value ?? '').split('\n').map(l => ({ text
       <span class="kbpn-gap"></span>
       <a v-if="hosted && fresh" class="kb-primary kbpn-new" :href="fresh" target="_blank" rel="noopener">New notebook</a>
     </header>
-    <p v-if="hosted" class="kb-dim kbpn-sub">Kept and run on the project's own hub<template v-if="asleep">, which is asleep: opening a notebook starts it</template>.</p>
+    <p v-if="hosted && asleep" class="kb-dim kbpn-sub">The project's hub is asleep. Opening a notebook starts it.</p>
     <template v-if="project">
       <h2 class="kbpn-h2">Being worked on</h2>
       <KBWorking :project="project" />
-      <h2 class="kbpn-h2">Kept on the project's hub</h2>
-      <p v-if="hosted" class="kb-dim kbpn-sub">Open one in the browser, or in your own Slate hub, where its cells can run on your machine or on the project's server.</p>
+      <h2 class="kbpn-h2">On the project's hub</h2>
       <p v-if="hosted" class="kb-dim kbpn-sub kbpn-hub">Your hub <KBHubAddress /></p>
     </template>
     <p v-if="!loaded" class="kb-dim">Loading…</p>
@@ -115,13 +114,13 @@ const diffLines = computed(() => (diff.value ?? '').split('\n').map(l => ({ text
           <span class="kbpn-who"><template v-if="n.people.length"><span class="kbpn-dot" aria-hidden="true"></span>{{ n.people.join(', ') }}</template></span>
           <span class="kb-dim kbpn-when">{{ n.gone ? clock(n.gone) : when(n.changed) }}</span>
           <a v-if="n.document" class="kbpn-small kbpn-own" :href="ownJoin(n)" target="_blank" rel="noopener"
-             title="Join it from your own Slate hub">Open in my hub</a>
+             title="Open in your Slate hub">Open in my hub</a>
           <span v-else></span>
           <button class="kbpn-small" :aria-expanded="history?.path === n.name" @click="openHistory(n.name)">History</button>
         </div>
         <section v-if="history?.path === n.name" class="kbpn-history" :aria-label="`The history of ${n.name}`">
           <p v-if="history.error" class="kb-dim">{{ history.error }}</p>
-          <p v-else-if="!history.revisions.length" class="kb-dim">No revisions kept yet: one is taken a couple of minutes after a change settles.</p>
+          <p v-else-if="!history.revisions.length" class="kb-dim">No revisions yet. One is kept a few minutes after a change.</p>
           <ol v-else class="kbpn-revs">
             <li v-for="(r, i) in history.revisions" :key="r.id" class="kbpn-rev" :class="{ on: shown === r.id }">
               <button class="kbpn-revbtn" :aria-expanded="shown === r.id" @click="showChange(r.id)">

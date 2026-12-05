@@ -74,15 +74,15 @@ const working = computed(() => cards.value.reduce((n, c) => n + c.people.length 
       <p v-if="!on" class="kb-dim">Writing notebooks together is not turned on here.</p>
       <template v-else-if="loaded">
         <p v-if="project" class="kb-dim">
-          {{ cards.length ? `${plural(working, 'person', 'people')} working in ${plural(cards.length, 'notebook')}, here or on their own hubs.` :
-             'No one is in this project\'s notebooks right now.' }}
+          {{ cards.length ? `${plural(working, 'person', 'people')} in ${plural(cards.length, 'notebook')}.` :
+             'No one is in a notebook now.' }}
         </p>
         <template v-else>
           <p class="kb-dim">
-            {{ cards.length ? `${plural(working, 'person', 'people')} in ${plural(cards.length, 'notebook')}.` : 'No one is in a notebook right now.' }}
+            {{ cards.length ? `${plural(working, 'person', 'people')} in ${plural(cards.length, 'notebook')}.` : 'No one is in a notebook now.' }}
           </p>
-          <p class="kb-dim kbw-hub">Joining opens the notebook on your hub <KBHubAddress /></p>
-          <p class="kb-dim">You choose what others see of your work on <a :href="pageLink('/service/account')">your account page</a>.</p>
+          <p class="kb-dim kbw-hub">Your hub <KBHubAddress /></p>
+          <p class="kb-dim">Choose what others see on <a :href="pageLink('/service/account')">your account page</a>.</p>
         </template>
         <div class="kbw-cards">
           <article v-for="c in cards" :key="c.room" class="kbw-card">
@@ -94,8 +94,8 @@ const working = computed(() => cards.value.reduce((n, c) => n + c.people.length 
               </header>
               <p class="kbw-who">
                 <span class="kbw-dot" aria-hidden="true"></span>{{ who(c) }}
-                <span v-if="c.server" class="kbw-tag" title="Its project's hosted hub is in it: the notebook runs on the group's server too">server</span>
-                <span v-else-if="c.hub === 'own'" class="kbw-tag" title="It runs on its people's own hubs">on {{ c.people.length === 1 ? `${c.people[0].name}'s` : 'their own' }} hub</span>
+                <span v-if="c.server" class="kbw-tag" title="Runs on the group's server too">server</span>
+                <span v-else-if="c.hub === 'own'" class="kbw-tag" title="Runs on its people's hubs">on {{ c.people.length === 1 ? `${c.people[0].name}'s` : 'their own' }} hub</span>
               </p>
               <p v-if="c.changed_at" class="kbw-when kb-dim">changed {{ clock(c.changed_at) }}
                 · <a class="kbw-chat" :href="projectChatHref(c.project, c.document)" title="This notebook's thread in its project's chat">{{ c.unread ? `${plural(c.unread, 'new message')}` : 'chat' }}</a></p>
@@ -108,14 +108,14 @@ const working = computed(() => cards.value.reduce((n, c) => n + c.people.length 
               <div v-if="c.drop_in !== 'no'" class="kbw-actions">
                 <template v-if="mayOpen(c)">
                   <template v-if="c.join">
-                    <a class="kb-primary kbw-join" :href="c.join" target="_blank" rel="noopener" title="Open it on the project's hub, in the browser">Drop in</a>
+                    <a class="kb-primary kbw-join" :href="c.join" target="_blank" rel="noopener" title="Open in the browser">Drop in</a>
                     <a class="kbw-join kbw-second" :href="ownJoin(c)" target="_blank" rel="noopener"
-                       title="Join it from your own Slate hub: cells can run on your machine or the project's server">Open in my hub</a>
+                       title="Open in your Slate hub">Open in my hub</a>
                   </template>
                   <template v-else>
-                    <a class="kb-primary kbw-join" :href="ownJoin(c)" target="_blank" rel="noopener" title="Join it in your own Slate hub">Open in my hub</a>
+                    <a class="kb-primary kbw-join" :href="ownJoin(c)" target="_blank" rel="noopener" title="Open in your Slate hub">Open in my hub</a>
                     <a v-if="c.server_join" class="kbw-join kbw-second" :href="c.server_join" target="_blank" rel="noopener"
-                       title="Join it on the group's server, in the browser">On the group's server</a>
+                       title="Open in the browser on the group's server">On the group's server</a>
                   </template>
                 </template>
                 <button v-else-if="!asks[c.room]" class="kb-primary kbw-join" @click="ask(c)">Ask to join</button>
