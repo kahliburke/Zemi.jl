@@ -79,6 +79,10 @@
         s14 = K.summarizer(kb.config, "ollama-qwen3-14b")
         @test occursin("expired", K.plain_failure(ErrorException("Summarizer x answered HTTP 401: {\"code\":\"api_key_expired\"}"), s14))
         @test occursin("no model qwen3:14b", K.plain_failure(ErrorException("HTTP 404: model \"qwen3:14b\" not found"), s14))
+    # A shorter timeout further down is named as it is, not as the five minutes Try waits.
+    let m = K.plain_failure(ErrorException("agent_open timed out after 60s"), s14)
+        @test occursin("60s", m) && !occursin("5 minutes", m)
+    end
         @test K.summaries_failing(kb.config) === nothing
         K.note_summary!("ollama-qwen3-14b", ErrorException("HTTP 500: busy"))
         @test K.summaries_failing(kb.config) === nothing                                  # once is not yet failing

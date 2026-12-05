@@ -501,7 +501,9 @@ function plain_failure(e, s::Summarizer)
     occursin(r"\b40[13]\b", msg) && return "The service refused the key. Check it, or enter another."
     occursin(r"\b404\b", msg) && occursin("model", low) && return "There is no model $(s.model)$where."
     occursin(r"connection refused|could not connect|econnrefused|connecterror|dns"i, msg) && return "Nothing answers$where."
-    occursin(r"timed? ?out|timeout"i, msg) && return "No answer within $(TRY_SECONDS ÷ 60) minutes."
+    # Not "within TRY_SECONDS": a timeout further down (starting the agent, a call to Kaimon) is
+    # usually shorter, and it is that one the message names.
+    occursin(r"timed? ?out|timeout"i, msg) && return "No answer in time: $(first(msg, 300))"
     return first(msg, 400)
 end
 
