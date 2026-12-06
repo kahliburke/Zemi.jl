@@ -418,3 +418,114 @@ end
     @test call(ada, "POST", "/api/push/test", Dict("endpoint" => "https://fcm.googleapis.com/fcm/send/ada"))[2]["sent"] == 0
     close(kb)
 end
+
+@zset "portable task note numbers and edit histories" begin
+    kb = open_kb(temp_config())
+    writer = K.person("Fern")
+    for key in ("LAKE", "MOSS")
+        K.create_project!(kb, key; key, by = writer)
+        K.create_task!(kb, key, "Observe the sample"; by = writer)
+    end
+    lake, moss = "LAKE-1", "MOSS-1"
+    # Two distinct question rows carry the same public source number.
+    function question(ref, text)
+        tid = K.task_ref(kb, ref)
+        row = K.insert_row!(kb, """INSERT INTO task_events (task_id, number, at, who, by_person, kind, text, to_whom)
+            VALUES (?, 25, ?, ?, ?, 'question', ?, 'agents')""", (tid, "2024-01-05T12:00:00Z", writer.name, writer.id, text))
+        K.index_note!(kb, tid, row, text)
+        return row
+    end
+    lrow = question(lake, "Keep the lake sample?")
+    mrow = question(moss, "Keep the moss sample?")
+    @test lrow != mrow && lrow != 25 && mrow != 25
+    @test_throws Exception question(lake, "A duplicate")
+    @test Set((q.ref, q.note) for q in K.waiting_questions(kb)) == Set([(lake, 25), (moss, 25)])
+    @test K.edit_note!(kb, moss, 25, "Keep the violet sample?"; by = writer) == 25
+    @test only(K.note_history(kb, moss, 25)).text == "Keep the moss sample?"
+    @test isempty(K.note_history(kb, lake, 25))
+    api(path) = K.handle(kb, K.HTTP.Request("GET", path))
+    @test only(K.JSON.parse(String(api("/api/tasks/MOSS-1/notes/25/history").body)))["text"] == "Keep the moss sample?"
+    @test isempty(K.JSON.parse(String(api("/api/tasks/LAKE-1/notes/25/history").body)))
+    @test api("/api/tasks/MOSS-1/notes/$mrow/history").status == 404
+    @test K.meaning_match(kb, "e:$mrow").event == 25
+    hits = K.search_tasks(kb, "violet"; meaning = (db, terms) -> Tuple{Int,String}[])
+    @test only(hits).ref == moss && only(only(hits).matches).event == 25
+    me = K.local_caller(kb)
+    addr = K.person_id(me)
+    K.execute!(kb, "UPDATE task_events SET to_whom = 'person', to_person = ? WHERE id = ?", (addr, lrow))
+    K.execute!(kb, "UPDATE task_events SET to_whom = 'anyone' WHERE id = ?", (mrow,))
+    notices() = filter(n -> n.section == "questions", K.waiting_items(kb, me))
+    @test only(notices()).ref == lake
+    K.execute!(kb, "UPDATE task_events SET to_whom = 'person', to_person = ? WHERE id = ?", (addr, mrow))
+    items = notices()
+    @test length(Set(n.key for n in items)) == 2
+    for n in items
+        payload = K.notification(kb.config, K.JSON.parse(K.JSON.json([n])))
+        @test endswith(payload["url"], "#$(n.ref)/25")
+    end
+    reply = K.note_task!(kb, moss, "Yes"; by = K.person("Elm"), reply_to = 25)
+    answered = only(K.answered_questions(kb, writer.id))
+    @test (answered.ref, answered.note, answered.answer_note) == (moss, 25, reply)
+    @test reply > 25
+    activity = K.task(kb, moss).activity
+    @test only(e for e in activity if e.id == reply).reply_to == 25
+    @test only(e for e in activity if e.id == 25).state == "answered"
+    @test only(K.waiting_questions(kb)).ref == lake
+    K.resolve_question!(kb, lake, 25; by = writer)
+    K.remove_note!(kb, moss, 25; by = writer)
+    @test api("/api/tasks/MOSS-1/notes/25/history").status == 404
+    @test only(e for e in K.task(kb, lake).activity if e.id == 25).text == "Keep the lake sample?"
+    close(kb)
+end
+
+@zset "migrating a task note keeps its old link" begin
+    c = temp_config()
+    legacy = K.KB(c, K.SQLite.DB(K.db_path(c)), ReentrantLock())
+    # Construct the schema immediately before public note numbers were introduced.
+    version = findfirst(m -> any(s -> startswith(s, "ALTER TABLE task_events ADD COLUMN number "), m), K.MIGRATIONS) - 1
+    K.transaction(legacy) do
+        for migration in K.MIGRATIONS[1:version], sql in migration
+            K.execute!(legacy, sql)
+        end
+        K.execute!(legacy, "INSERT OR REPLACE INTO kv VALUES ('schema_version', ?)", (string(version),))
+        K.execute!(legacy, "INSERT INTO projects (id, key, name, created_at) VALUES (1, 'LAKE', 'Lake', '2024-01-01')")
+        K.execute!(legacy, """INSERT INTO tasks (id, project_id, number, title, status, position, created_by, created_at, updated_at)
+            VALUES (1, 1, 2, 'Samples', 'ready', 1, 'Fern', '2024-01-01', '2024-01-01')""")
+        K.execute!(legacy, """INSERT INTO task_events (id, task_id, at, edited_at, who, kind, text)
+            VALUES (25, 1, '2024-01-01', '2024-01-02', 'Fern', 'comment', 'Second draft')""")
+        K.execute!(legacy, """INSERT INTO task_note_edits (event_id, at, who, text)
+            VALUES (25, '2024-01-02', 'Fern', 'First draft')""")
+    end
+    close(legacy)
+    kb = open_kb(c)
+    note = only(K.task(kb, "LAKE-2").activity)
+    history = K.note_history(kb, "LAKE-2", 25)
+    @test note.id == 25 && only(history).text == "First draft"
+
+    # Stage that public record in a second database, where local event 25 already belongs to MOSS.
+    target = open_kb(temp_config())
+    writer = K.person("Fern")
+    for key in ("LAKE", "MOSS")
+        K.create_project!(target, key; key, by = writer)
+    end
+    K.create_task!(target, "MOSS", "Control sample"; by = writer)
+    K.create_task!(target, "LAKE", "First sample"; by = writer)
+    ref = K.create_task!(target, "LAKE", "Second sample"; by = writer)
+    @test ref == "LAKE-2"
+    K.execute!(target, """INSERT INTO task_events (id, task_id, at, who, kind, text)
+        VALUES (25, ?, '2024-01-01', 'Elm', 'comment', 'Control')""", (K.task_ref(target, "MOSS-1"),))
+    row = K.insert_row!(target, """INSERT INTO task_events (task_id, number, at, edited_at, who, kind, text)
+        VALUES (?, ?, ?, ?, ?, ?, ?)""", (K.task_ref(target, ref), note.id, note.at, note.edited_at, note.who, note.kind, note.text))
+    for h in history
+        K.execute!(target, "INSERT INTO task_note_edits (event_id, at, who, by_agent, text) VALUES (?, ?, ?, ?, ?)",
+                   (row, h.at, h.who, h.by_agent, h.text))
+    end
+    copied = only(e for e in K.task(target, ref).activity if e.id == 25)
+    @test copied.local_id != note.local_id
+    @test Base.structdiff(copied, (; local_id = 0)) == Base.structdiff(note, (; local_id = 0))
+    @test K.note_history(target, ref, 25) == history
+    @test only(e for e in K.task(target, "MOSS-1").activity if e.id == 25).text == "Control"
+    close(target)
+    @test K.note_task!(kb, "LAKE-2", "Third draft"; by = K.person("Fern")) == 26
+    close(kb)
+end

@@ -75,12 +75,15 @@ function waiting_items(kb::KB, caller::Caller)
         sees(t.ref) && item("mine", "mine:$(t.ref)", t, t.title; theirs = changed_by(kb, task_ref(kb, t.ref), me))
     end
     # Questions asked of them by name; one asked of anyone waits on the board.
-    named = Set(q.note for q in waiting_questions(kb) if q.to_whom == "person" && q.to_person == me)
+    # Keep stored notification keys for native notes. Imported numbers are only unique in their task.
+    key(section, t, row) = row == t.note ? "$section:$(t.note)" : "$section:$(t.ref):$(t.note)"
+    named = Dict((q.ref, q.note) => q.event_id for q in waiting_questions(kb) if q.to_whom == "person" && q.to_person == me)
     for t in w.questions
-        t.note in named && sees(t.ref) && item("questions", "questions:$(t.note)", t, "$(t.asker): $(t.question)")
+        row = get(named, (t.ref, t.note), nothing)
+        row !== nothing && sees(t.ref) && item("questions", key("questions", t, row), t, "$(t.asker): $(t.question)")
     end
     for t in w.answered
-        sees(t.ref) && item("answered", "answered:$(t.note)", t, "$(t.answerer): $(t.answer)")
+        sees(t.ref) && item("answered", key("answered", t, t.event_id), t, "$(t.answerer): $(t.answer)")
     end
     return out
 end

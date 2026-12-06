@@ -165,8 +165,8 @@ end
 "What a task found by meaning alone shows: the start of the document that was nearest (see `task_documents`)."
 function meaning_match(kb::KB, key::AbstractString)
     if startswith(key, "e:")
-        e = first(query(kb, "SELECT text, $(event_who("task_events")) AS who, at, kind FROM task_events WHERE id = ?", (parse(Int, key[3:end]),)))
-        return (; field = "note", snippet = first(String(e.text), 200), event = parse(Int, key[3:end]), who = String(e.who),
+        e = first(query(kb, "SELECT number, text, $(event_who("task_events")) AS who, at, kind FROM task_events WHERE id = ?", (parse(Int, key[3:end]),)))
+        return (; field = "note", snippet = first(String(e.text), 200), event = Int(e.number), who = String(e.who),
                   at = String(e.at), kind = String(e.kind))
     end
     t = first(query(kb, "SELECT title, body FROM tasks WHERE id = ?", (parse(Int, key[3:end]),)))
@@ -219,7 +219,7 @@ function person_tasks(kb::KB, people)
     for p in people
         names = unique([p.name, p.email])
         marks = in_marks(length(names))
-        rows = query(kb, """SELECT id, task_id, $(event_who("task_events")) AS who, at, kind, text, detail FROM task_events
+        rows = query(kb, """SELECT number, task_id, $(event_who("task_events")) AS who, at, kind, text, detail FROM task_events
                             WHERE (by_person = ? COLLATE NOCASE AND by_person != '') OR who IN ($marks) OR who LIKE ? OR who LIKE ?
                             ORDER BY id DESC""",
                      Tuple([p.email; names; "% for " * p.name; "% for " * p.email]))
@@ -227,7 +227,7 @@ function person_tasks(kb::KB, people)
             e = (; kind = String(r.kind), text = coalesce(r.text, ""), detail = JSON.parse(coalesce(r.detail, "{}")))
             what = try event_text(e) catch; String(r.kind) end
             push!(get!(Vector{NamedTuple}, out, Int(r.task_id)),
-                  (; event = Int(r.id), who = String(r.who), at = String(r.at), kind = e.kind, what = first(what, 200)))
+                  (; event = Int(r.number), who = String(r.who), at = String(r.at), kind = e.kind, what = first(what, 200)))
         end
         for r in query(kb, "SELECT id, updated_at FROM tasks WHERE assignee IN ($marks)", Tuple(names))
             push!(get!(Vector{NamedTuple}, out, Int(r.id)), (; event = 0, who = p.name, at = String(r.updated_at), kind = "assigned", what = "assigned to it"))
@@ -335,9 +335,9 @@ function search_tasks(kb::KB, q::AbstractString; project::AbstractString = "", m
         took = [(; field = "person", snippet = x.what, event = x.event, who = x.who, at = x.at, kind = x.kind)
                 for x in first(unique(x -> x.event == 0 ? (x.who, x.kind) : x.event, did), 2)]
         matches = isempty(hits) && haskey(key_meaning, id) ? [meaning_match(kb, key_meaning[id])] : map(first(hits, 3)) do h
-            ev = ismissing(h.event_id) ? [] : query(kb, "SELECT $(event_who("task_events")) AS who, at, kind FROM task_events WHERE id = ?", (h.event_id,))
+            ev = ismissing(h.event_id) ? [] : query(kb, "SELECT number, $(event_who("task_events")) AS who, at, kind FROM task_events WHERE id = ?", (h.event_id,))
             e = isempty(ev) ? nothing : first(ev)
-            (; field = String(h.field), snippet = String(h.snip), event = ismissing(h.event_id) ? 0 : Int(h.event_id),
+            (; field = String(h.field), snippet = String(h.snip), event = e === nothing ? 0 : Int(e.number),
                who = e === nothing ? "" : String(e.who), at = e === nothing ? "" : String(e.at), kind = e === nothing ? "" : String(e.kind))
         end
         push!(out, merge(t, (; score = score(id), matches = [took; isempty(took) ? matches : first(matches, 1)])))
@@ -425,8 +425,8 @@ function match_tasks(kb::KB, items; project::AbstractString = "", limit::Integer
             score = meaning ? get(rrf, id, 0.0) : get(words, id, 0.0)
             hits = get(found, id, Any[])
             matches = isempty(hits) ? (haskey(key_meaning, id) ? [meaning_match(kb, key_meaning[id])] : NamedTuple[]) : map(first(hits, 2)) do h
-                e = ismissing(h.event_id) ? nothing : first(query(kb, "SELECT $(event_who("task_events")) AS who, at, kind FROM task_events WHERE id = ?", (h.event_id,)))
-                (; field = String(h.field), snippet = String(h.snip), event = ismissing(h.event_id) ? 0 : Int(h.event_id),
+                e = ismissing(h.event_id) ? nothing : first(query(kb, "SELECT number, $(event_who("task_events")) AS who, at, kind FROM task_events WHERE id = ?", (h.event_id,)))
+                (; field = String(h.field), snippet = String(h.snip), event = e === nothing ? 0 : Int(e.number),
                    who = e === nothing ? "" : String(e.who), at = e === nothing ? "" : String(e.at), kind = e === nothing ? "" : String(e.kind))
             end
             push!(out, merge(t, (; score, archived = !isempty(t.archived_at), matches)))
