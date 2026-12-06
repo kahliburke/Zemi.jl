@@ -335,8 +335,7 @@ route!(c -> Dict("diff" => task_diff(c.kb, c[:task])), "GET", "/api/tasks/:task/
 
 route!("GET", "/api/tasks/:task/notes/:note/history"; need = "tasks.view", project = VIEW) do c
     note = something(tryparse(Int, c[:note]), 0)
-    any(e -> e.id == note, task(c.kb, c[:task]).activity) || not_found("No note $(c[:note]) on $(uppercase(c[:task]))")
-    Any[Dict(pairs(h)) for h in note_history(c.kb, note)]
+    Any[Dict(pairs(h)) for h in note_history(c.kb, c[:task], note)]
 end
 
 route!("POST", "/api/tasks/:task/resolve"; need = "tasks.edit", project = CONTRIBUTE) do c

@@ -16,6 +16,9 @@ the milestone is due, by assignee (yours first), by when tasks last changed, or 
 ranked alike keep the dragged order. The browser keeps the choice. Sorted otherwise, dragging still
 moves a card between columns or under another task; reordering by hand needs the dragged order.
 
+A link such as `/projects#LAKE-2/25` opens note 25 of task `LAKE-2`. Notes in different
+tasks can share a number. Use both the task reference and the number when referring to a note.
+
 A subtask stays under its task wherever it is dragged, unless it is dropped onto another task, which
 puts it under that one. **Make it a task of its own**, on the subtask's page, takes it out.
 

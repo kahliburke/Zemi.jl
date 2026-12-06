@@ -77,10 +77,22 @@ end
 column_end(kb::KB, pid::Integer, status::AbstractString) =
     coalesce(scalar(kb, "SELECT max(position) FROM tasks WHERE project_id = ? AND status = ?", (pid, status)), 0.0) + 1.0
 
+# An event has a local row id for its replies, edits, search index and polling cursor.
+# Its public number belongs to its task, so a fork can retain numbers already in use elsewhere.
+migration!(41, [
+    "ALTER TABLE task_events ADD COLUMN number INTEGER CHECK (number > 0)",
+    "UPDATE task_events SET number = id",
+    "CREATE UNIQUE INDEX task_event_number ON task_events (task_id, number)",
+    """CREATE TRIGGER task_event_number_insert AFTER INSERT ON task_events WHEN NEW.number IS NULL BEGIN
+        UPDATE task_events SET number = max(NEW.id, (SELECT coalesce(max(number), 0) + 1
+            FROM task_events WHERE task_id = NEW.task_id)) WHERE id = NEW.id;
+    END""",
+])
+
 """
-Record an event in task `task`'s activity; returns its id. A question names whom it is asked of
+Record an event in task `task`'s activity and return its local row id. A question names whom it is asked of
 (`to_whom` and `to_person`, see [`question_recipient`](@ref)), and a reply the question it answers
-or asks back about (`reply_to`).
+or asks back about (`reply_to`, a local row id).
 """
 function record!(kb::KB, task::Integer, by::Actor, kind::AbstractString; text::AbstractString = "", detail = Dict{String,Any}(),
                  to_whom::AbstractString = "", to_person::AbstractString = "", reply_to::Integer = 0)
@@ -114,14 +126,15 @@ last_event_id(kb::KB) = Int(coalesce(scalar(kb, "SELECT max(id) FROM task_events
 """
     people_events(kb, key, since) -> Vector{NamedTuple}
 
-What people (not agents) did on project `key`'s tasks after event `since`, oldest first:
-`(; id, ref, title, who, kind, text, detail)`, as in a task's activity.
+What people did on project `key`'s tasks after local event id `since`, oldest first. Each row's
+`id` advances the polling cursor. Its `ref` and `number` address the event in the task's activity.
 """
 function people_events(kb::KB, key::AbstractString, since::Integer)
-    rows = query(kb, """SELECT e.id, $(event_who()) AS who, e.kind, e.text, e.detail, e.reply_to, e.to_whom, e.to_person, p.key || '-' || t.number AS ref, t.title
-                        FROM task_events e JOIN tasks t ON t.id = e.task_id JOIN projects p ON p.id = t.project_id
+    rows = query(kb, """SELECT e.id, e.number, $(event_who()) AS who, e.kind, e.text, e.detail, parent.number AS reply_to, e.to_whom, e.to_person, p.key || '-' || t.number AS ref, t.title
+                        FROM task_events e LEFT JOIN task_events parent ON parent.id = e.reply_to
+                        JOIN tasks t ON t.id = e.task_id JOIN projects p ON p.id = t.project_id
                         WHERE p.key = ? AND e.id > ? AND e.by_agent = 0 ORDER BY e.id""", (uppercase(strip(key)), since))
-    return [(; id = Int(r.id), ref = String(r.ref), title = String(r.title), who = String(r.who), kind = String(r.kind),
+    return [(; id = Int(r.id), number = Int(r.number), ref = String(r.ref), title = String(r.title), who = String(r.who), kind = String(r.kind),
                text = coalesce(r.text, ""), detail = JSON.parse(coalesce(r.detail, "{}")), reply_to = coalesce(r.reply_to, 0),
                to_whom = String(r.to_whom), to_person = String(r.to_person)) for r in rows]
 end
@@ -356,19 +369,23 @@ function note_task!(kb::KB, ref::AbstractString, text::AbstractString; kind::Abs
     kind in SEARCHED_NOTES || error("A note is a comment, progress or a question: $kind")
     isempty(strip(text)) && error("A note needs text")
     kind == "question" || isempty(strip(to)) || error("Only a question is asked of someone")
-    id = task_ref(kb, ref)
-    replied = nothing
-    if reply_to > 0
-        rows = query(kb, "SELECT kind, by_agent, by_person FROM task_events WHERE id = ? AND task_id = ?", (reply_to, id))
-        isempty(rows) && not_found("No note $reply_to on $(uppercase(strip(ref)))")
-        replied = first(rows)
-        replied.kind == "question" || error("Note $reply_to on $(uppercase(strip(ref))) is not a question; a reply is to a question")
-        kind == "progress" && error("A reply is a comment, which answers the question, or a question asked back")
+    note = transaction(kb) do
+        id = task_ref(kb, ref)
+        replied = nothing
+        if reply_to > 0
+            rows = query(kb, "SELECT id, kind, by_agent, by_person FROM task_events WHERE number = ? AND task_id = ?", (reply_to, id))
+            isempty(rows) && not_found("No note $reply_to on $(uppercase(strip(ref)))")
+            replied = first(rows)
+            replied.kind == "question" || error("Note $reply_to on $(uppercase(strip(ref))) is not a question; a reply is to a question")
+            kind == "progress" && error("A reply is a comment, which answers the question, or a question asked back")
+        end
+        to_whom, to_person = kind == "question" ? question_recipient(kb, ref, by, to; replied) : ("", "")
+        use_media!(kb, something(ref_project(ref)), text)
+        row = record!(kb, id, by, kind; text = strip(text), to_whom, to_person,
+                      reply_to = replied === nothing ? 0 : replied.id)
+        execute!(kb, "UPDATE tasks SET updated_at = ? WHERE id = ?", (now_iso(), id))
+        Int(scalar(kb, "SELECT number FROM task_events WHERE id = ?", (row,)))
     end
-    to_whom, to_person = kind == "question" ? question_recipient(kb, ref, by, to; replied) : ("", "")
-    use_media!(kb, something(ref_project(ref)), text)
-    note = record!(kb, id, by, kind; text = strip(text), to_whom, to_person, reply_to)
-    execute!(kb, "UPDATE tasks SET updated_at = ? WHERE id = ?", (now_iso(), id))
     link_at_references!(kb, ref, text; by)
     return note
 end
@@ -381,13 +398,13 @@ Remove note `note` from task `ref`'s activity, with its earlier texts, by whoeve
 replies to it stay.
 """
 function remove_note!(kb::KB, ref::AbstractString, note::Integer; by::Actor, maintainer::Bool = false)
-    id, e = changed_note(kb, ref, note, by; maintainer, what = "remove")
     transaction(kb) do
-        execute!(kb, "DELETE FROM task_search WHERE event_id = ?", (note,))
-        execute!(kb, "DELETE FROM task_events WHERE id = ?", (note,))
+        id, e = changed_note(kb, ref, note, by; maintainer, what = "remove")
+        record!(kb, id, by, "removed"; detail = Dict("kind" => e.kind, "note" => note))
+        execute!(kb, "DELETE FROM task_search WHERE event_id = ?", (e.id,))
+        execute!(kb, "DELETE FROM task_events WHERE id = ?", (e.id,))
         execute!(kb, "UPDATE tasks SET updated_at = ? WHERE id = ?", (now_iso(), id))
     end
-    record!(kb, id, by, "removed"; detail = Dict("kind" => e.kind, "note" => note))
     return nothing
 end
 
@@ -400,7 +417,7 @@ project's maintainers (`maintainer`) any agent's, and an agent only its own.
 """
 function changed_note(kb::KB, ref::AbstractString, note::Integer, by::Actor; maintainer::Bool, what::AbstractString)
     id = task_ref(kb, ref)
-    rows = query(kb, "SELECT $(event_who("task_events")) AS who, by_agent, by_person, kind, text FROM task_events WHERE id = ? AND task_id = ?", (note, id))
+    rows = query(kb, "SELECT id, $(event_who("task_events")) AS who, by_agent, by_person, kind, text FROM task_events WHERE number = ? AND task_id = ?", (note, id))
     isempty(rows) && not_found("No note $note on $(uppercase(strip(ref)))")
     e = first(rows)
     e.kind in SEARCHED_NOTES || error("Only comments, progress notes and questions are $(what == "edit" ? "edited" : "removed")")
@@ -422,34 +439,45 @@ agent edits only its own. The note keeps its place, kind and state (a question s
 answered); its references are linked, and search follows the new text.
 """
 function edit_note!(kb::KB, ref::AbstractString, note::Integer, text::AbstractString; by::Actor, maintainer::Bool = false)
-    use_media!(kb, something(ref_project(ref)), text)
-    id, e = changed_note(kb, ref, note, by; maintainer, what = "edit")
-    text = strip(text)
-    isempty(text) && error("A note needs text")
-    text == e.text && return note
-    now = now_iso()
-    transaction(kb) do
+    changed = transaction(kb) do
+        use_media!(kb, something(ref_project(ref)), text)
+        id, e = changed_note(kb, ref, note, by; maintainer, what = "edit")
+        text = strip(text)
+        isempty(text) && error("A note needs text")
+        text == e.text && return false
+        now = now_iso()
         execute!(kb, "INSERT INTO task_note_edits (event_id, at, who, by_agent, text) VALUES (?, ?, ?, ?, ?)",
-                 (note, now, by.name, by.agent ? 1 : 0, e.text))
-        execute!(kb, "UPDATE task_events SET text = ?, edited_at = ? WHERE id = ?", (text, now, note))
-        execute!(kb, "DELETE FROM task_search WHERE event_id = ?", (note,))
-        index_note!(kb, id, note, text)
+                 (e.id, now, by.name, by.agent ? 1 : 0, e.text))
+        execute!(kb, "UPDATE task_events SET text = ?, edited_at = ? WHERE id = ?", (text, now, e.id))
+        execute!(kb, "DELETE FROM task_search WHERE event_id = ?", (e.id,))
+        index_note!(kb, id, e.id, text)
         execute!(kb, "UPDATE tasks SET updated_at = ? WHERE id = ?", (now, id))
+        true
     end
+    changed || return note
     link_at_references!(kb, ref, text; by)
     tasks_changed!()
     return note
 end
 
 """
-    note_history(kb, note) -> Vector{NamedTuple}
+    note_history(kb, event_id) -> Vector{NamedTuple}
 
-Note `note`'s earlier texts, oldest first: `(; at, who, by_agent, text)`, each the text an edit at
+The local event row's earlier texts, oldest first: `(; at, who, by_agent, text)`, each the text an edit at
 `at` by `who` replaced.
 """
-note_history(kb::KB, note::Integer) =
+note_history(kb::KB, event_id::Integer) =
     [(; at = String(r.at), who = String(r.who), by_agent = r.by_agent == 1, text = String(r.text))
-     for r in query(kb, "SELECT at, who, by_agent, text FROM task_note_edits WHERE event_id = ? ORDER BY id", (note,))]
+     for r in query(kb, "SELECT at, who, by_agent, text FROM task_note_edits WHERE event_id = ? ORDER BY id", (event_id,))]
+
+"Earlier texts of the note as addressed in its task, including on an instance with different row ids."
+function note_history(kb::KB, ref::AbstractString, number::Integer)
+    return transaction(kb) do
+        id = scalar(kb, "SELECT id FROM task_events WHERE task_id = ? AND number = ?", (task_ref(kb, ref), number))
+        ismissing(id) && not_found("No note $number on $(uppercase(strip(ref)))")
+        note_history(kb, id)
+    end
+end
 
 """
     delete_task!(kb, ref; by) -> Int
@@ -569,10 +597,12 @@ function task(kb::KB, ref::AbstractString)
         SELECT p.key || '-' || t.number AS ref FROM task_links l JOIN tasks t ON t.id = l.task_id JOIN projects p ON p.id = t.project_id
         WHERE l.kind = 'blocks' AND l.target = ?""", (task_row(r).ref,))]
     activity = with_question_states([
-        (; id = Int(e.id), at = e.at, who = e.named, by_agent = e.by_agent == 1, by_person = e.by_person, kind = e.kind, text = e.text,
+        (; id = Int(e.number), local_id = Int(e.id), at = e.at, who = e.named, by_agent = e.by_agent == 1, by_person = e.by_person, kind = e.kind, text = e.text,
            detail = JSON.parse(e.detail), resolved_at = coalesce(e.resolved_at, ""), edited_at = coalesce(e.edited_at, ""),
-           to_whom = e.to_whom, to_person = e.to_person, reply_to = coalesce(e.reply_to, 0))
-        for e in query(kb, "SELECT *, $(event_who("task_events")) AS named FROM task_events WHERE task_id = ? ORDER BY id", (id,))]; labels = person_labels(kb, r.key))
+           to_whom = e.to_whom, to_person = e.to_person, reply_to = coalesce(e.reply_number, 0))
+        for e in query(kb, """SELECT e.*, $(event_who()) AS named, parent.number AS reply_number
+                               FROM task_events e LEFT JOIN task_events parent ON parent.id = e.reply_to
+                               WHERE e.task_id = ? ORDER BY e.id""", (id,))]; labels = person_labels(kb, r.key))
     commits = [Base.structdiff(c, (; root = "")) for c in task_commits(kb, id)]
     mentions = task_mentions(kb, id)
     found = findings_citing(kb, "task", task_row(r).ref)            # what the task's work concluded

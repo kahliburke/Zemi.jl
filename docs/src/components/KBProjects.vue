@@ -37,7 +37,7 @@ type Task = { ref: string; title: string; status: string; blocked: string; prior
               archived_at: string; asap_at?: string }
 // A question is asked of the agents, a person (`to_person`, as tasks are assigned) or anyone on the
 // project; a reply names the question it answers or asks back about (`reply_to`).
-type TaskEvent = { id: number; at: string; who: string; by_agent: boolean; by_person: string; kind: string; text: string; detail: Record<string, any>;
+type TaskEvent = { id: number; local_id?: number; at: string; who: string; by_agent: boolean; by_person: string; kind: string; text: string; detail: Record<string, any>;
                    resolved_at: string; edited_at: string; to_whom: '' | 'agents' | 'anyone' | 'person'; to_person: string; to_label: string;
                    reply_to: number; state: '' | 'open' | 'asked back' | 'answered' | 'resolved' }
 type Person = { id: string; label: string; agent: boolean }
@@ -161,7 +161,7 @@ async function resolve(r: string, note = 0) {
 // answer to yours; a question you asked.
 async function openWaiting(t: Asked, section = waitingOpen.value) {
   await openAt(t.ref, section === 'answered' ? t.answer_note ?? t.note ?? 0 : t.note ?? 0)
-  const e = section === 'questions' && t.note ? open.value?.activity.find(x => x.id === t.note) : undefined
+  const e = section === 'questions' && t.note && open.value?.ref === t.ref ? open.value?.activity.find(x => x.id === t.note) : undefined
   if (e) startReply(e)
 }
 async function loadWaiting() { try { waiting.value = await getJSON('/api/tasks/waiting') } catch { /* the board still shows */ } }
@@ -750,10 +750,14 @@ async function applyUpdate() {
 }
 watch(waiting, () => { if (baseTitle) { const n = count(waiting.value); document.title = (n ? `(${n}) ` : '') + baseTitle } }, { deep: true })
 // An address that names no project (a footnote's `#fn…`, a heading's) leaves the board as it is.
-function onHash() {
+async function onHash() {
   const h = fromHash()
   if (!h || !list.value.some(p => p.key === h.key)) return
-  if (h.key !== key.value) key.value = h.key
+  if (h.key !== key.value) {
+    key.value = h.key
+    await nextTick() // close the previous project's panel before opening this note
+    if (key.value !== h.key) return
+  }
   if (h.task && (h.task !== open.value?.ref || h.note)) openAt(h.task, h.note)
 }
 const setHash = (h: string) => { if (location.hash.slice(1).toUpperCase() !== h) history.replaceState(history.state, '', '#' + h) }
@@ -1221,7 +1225,7 @@ async function openAt(r: string, event: number) {
   setHash(`${r}/${event}`)
   row.scrollIntoView({ block: 'center', behavior: 'smooth' })
   flashEvent.value = event
-  setTimeout(() => { if (flashEvent.value === event) flashEvent.value = 0 }, 6200)
+  setTimeout(() => { if (open.value?.ref === r && flashEvent.value === event) flashEvent.value = 0 }, 6200)
 }
 // A task referred to in a plan or comment opens in the panel.
 const followRef = onTaskRef(r => show({ ref: r }))
@@ -1235,23 +1239,40 @@ const canEditNote = (e: TaskEvent) => editable.value && NOTE_KINDS.includes(e.ki
   (e.by_agent ? e.by_person === myPersonId.value || board.value?.access === 'maintainer' : e.by_person === myPersonId.value)
 const editingNote = ref<{ id: number; text: string } | null>(null)
 const noteHistory = ref<{ id: number; rows: { at: string; who: string; by_agent: boolean; text: string }[] } | null>(null)
+const loadingHistory = latest()
+watch(() => open.value?.ref, () => {
+  loadingHistory.cancel()
+  noteHistory.value = null
+  editingNote.value = null
+  flashEvent.value = 0
+}, { flush: 'sync' })
 async function saveNote() {
-  const n = editingNote.value
-  if (!n || !open.value) return
+  const n = editingNote.value, task = open.value?.ref
+  if (!n || !task) return
   try {
-    open.value = await post(`/api/tasks/${open.value.ref}/notes/${n.id}`, JSON.stringify({ text: n.text }))
+    const updated = await post(`/api/tasks/${task}/notes/${n.id}`, JSON.stringify({ text: n.text }))
+    if (open.value?.ref !== task) return
+    open.value = updated
     editingNote.value = null
     if (noteHistory.value?.id === n.id) showNoteHistory(n.id, true)
   } catch (e: any) { error.value = e.message }
 }
-// A note removed: gone with its earlier texts; the activity keeps that it was.
 async function removeNote(e: TaskEvent) {
-  if (!open.value || !confirm(`Remove this ${e.kind === 'progress' ? 'progress note' : e.kind}?`)) return
-  try { open.value = await post(`/api/tasks/${open.value.ref}/notes/${e.id}/remove`) } catch (err: any) { error.value = err.message }
+  const task = open.value?.ref
+  if (!task || !window.confirm(`Remove this ${e.kind === 'progress' ? 'progress note' : e.kind}?`)) return
+  try {
+    const updated = await post(`/api/tasks/${task}/notes/${e.id}/remove`)
+    if (open.value?.ref === task) open.value = updated
+  } catch (err: any) { error.value = err.message }
 }
 async function showNoteHistory(id: number, again = false) {
-  if (noteHistory.value?.id === id && !again) { noteHistory.value = null; return }
-  try { noteHistory.value = { id, rows: await getJSON(`/api/tasks/${open.value!.ref}/notes/${id}/history`) } } catch (e: any) { error.value = e.message }
+  const task = open.value?.ref
+  if (!task) return
+  if (noteHistory.value?.id === id && !again) { loadingHistory.cancel(); noteHistory.value = null; return }
+  try {
+    const rows = await loadingHistory(signal => getJSON(`/api/tasks/${task}/notes/${id}/history`, { signal }))
+    if (open.value?.ref === task) noteHistory.value = { id, rows }
+  } catch (e: any) { if (!isStale(e)) error.value = e.message }
 }
 // A field's new value in a task's history, as the board names it: a priority by its name (0 is ASAP),
 // a person by theirs, and nothing as a dash.
@@ -1533,7 +1554,7 @@ function keepRecordsOpen(open: boolean) {
         <template v-if="focused.questions.length">
           <h3 class="kbp-focus-head asking">For you to answer</h3>
           <ul class="kbp-focus-list">
-            <li v-for="t in focused.questions" :key="`q${t.note}`">
+            <li v-for="t in focused.questions" :key="`${t.ref}/${t.note}`">
               <div class="kbp-focus-task"><button class="kbp-reflink" @click="openWaiting(t, 'questions')">{{ t.ref }}</button> {{ plainRefs(t.title) }}</div>
               <div class="kbp-question-line"><b v-if="t.asker">{{ t.asker }}:</b> {{ t.question }}</div>
               <button v-if="editable" class="kbp-small" @click="openWaiting(t, 'questions')">Answer</button>
@@ -1543,7 +1564,7 @@ function keepRecordsOpen(open: boolean) {
         <template v-if="focused.answered.length">
           <h3 class="kbp-focus-head answered">Answers to your questions</h3>
           <ul class="kbp-focus-list">
-            <li v-for="t in focused.answered" :key="`a${t.note}`">
+            <li v-for="t in focused.answered" :key="`${t.ref}/${t.note}`">
               <div class="kbp-focus-task"><button class="kbp-reflink" @click="openWaiting(t, 'answered')">{{ t.ref }}</button> {{ plainRefs(t.title) }}</div>
               <div class="kbp-question-line">{{ t.question }}</div>
               <div class="kbp-question-line kbp-answer-line"><b v-if="t.answerer">{{ t.answerer }}:</b> {{ plainLine(t.answer ?? '') }}</div>
@@ -1582,7 +1603,7 @@ function keepRecordsOpen(open: boolean) {
         <template v-if="focused.asked.length">
           <h3 class="kbp-focus-head">Your questions, waiting for an answer</h3>
           <ul class="kbp-focus-list">
-            <li v-for="t in focused.asked" :key="`w${t.note}`">
+            <li v-for="t in focused.asked" :key="`${t.ref}/${t.note}`">
               <div class="kbp-focus-task"><button class="kbp-reflink" @click="openWaiting(t, 'asked')">{{ t.ref }}</button> {{ plainRefs(t.title) }}</div>
               <div class="kbp-question-line">{{ t.question }} <span class="kb-dim kbp-dim">· asked of {{ askedOf(t) }}</span></div>
             </li>
@@ -1811,7 +1832,7 @@ function keepRecordsOpen(open: boolean) {
               <button v-if="canEditNote(e) && editingNote?.id !== e.id" class="kbp-icon kbp-note-edit" title="Remove" aria-label="Remove this note"
                       @click="removeNote(e)"><KBIcon name="trash" :size="14" /></button></div>
             <form v-if="editingNote?.id === e.id" class="kbp-form kbp-note-editing" @submit.prevent="saveNote">
-              <KBRefText :project="key" v-model="editingNote.text" multiline :rows="4" :draft="`note:${editingNote.id}`" send="save" @submit="saveNote" />
+              <KBRefText :project="key" v-model="editingNote.text" multiline :rows="4" :draft="`note:${e.local_id ?? e.id}`" send="save" @submit="saveNote" />
               <div class="kbp-comment-actions">
                 <button class="kb-primary kbp-button" :disabled="!editingNote.text.trim()">Save</button>
                 <button type="button" class="kb-primary kbp-button kbp-secondary" @click="editingNote = null">Cancel</button>
