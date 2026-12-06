@@ -117,6 +117,11 @@
             @test K.note_history(target, r, q) == K.note_history(source, r, q)
             @test read(K.media_path(target.config, pic.hash)) == png
             @test only(K.project_files(target, "LAKE")).address == md.address
+            @test read(K.media_path(target.config, md.hash)) == read(K.media_path(source.config, md.hash))
+            write(K.media_path(target.config, pic.hash), reverse(png))
+            damaged = K.verify_project_fork(target, store; client)
+            @test !damaged.matches && !damaged.media_match && damaged.numbers_match
+            write(K.media_path(target.config, pic.hash), png)
             @test K.scalar(target, "SELECT status FROM library WHERE target = '2401.00001'") == "proposed"
             @test K.scalar(target, "SELECT count(*) FROM finding_evidence") == 3
             @test K.scalar(target,"SELECT earlier FROM finding_comments") == K.scalar(source,"SELECT earlier FROM finding_comments")

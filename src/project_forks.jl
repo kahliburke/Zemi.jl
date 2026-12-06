@@ -415,11 +415,24 @@ function pull_project!(kb, store, token; client=nothing)
     return result
 end
 
-"Compare the public records, note revisions and addresses, and verify file contents on each instance."
+function same_fork_bytes(path, staged)
+    isfile(path) && filesize(path) == filesize(staged) || return false
+    return open(path) do local_file
+        open(staged) do source_file
+            while !eof(source_file)
+                chunk = read(source_file, 64 * 1024)
+                read(local_file, length(chunk)) == chunk || return false
+            end
+            return eof(local_file)
+        end
+    end
+end
+
+"Compare the public records, note revisions and addresses, and verify file contents byte for byte."
 function verify_project_fork(kb, store; client=nothing)
     fork_download(kb, store; client) do manifest, remote, staging
-        local_data = transaction(kb) do
-            return fork_snapshot(kb, store.project; emails=true)
+        local_data, provenance = transaction(kb) do
+            return fork_snapshot(kb, store.project; emails=true), fork_provenance(kb, store.project)
         end
         qualify_fork_links!(remote, store.origin)
         fork_identities!(kb, remote["records"]; emails=true)
@@ -427,9 +440,8 @@ function verify_project_fork(kb, store; client=nothing)
         numbers(s) = [(e["task"], e["number"]) for e in s["records"]["task_events"]]
         media = all(readdir(staging)) do h
             path = media_path(kb.config, h)
-            return isfile(path) && open(fork_hash, path) == h
+            return same_fork_bytes(path, joinpath(staging, h))
         end
-        provenance = fork_provenance(kb, store.project)
         origin_matches = provenance !== nothing && provenance.origin == store.origin
         return (; matches=origin_matches && media && fork_json(local_data)==fork_json(remote), origin_matches,
                 source_counts=counts(remote), local_counts=counts(local_data),
