@@ -58,7 +58,7 @@ const key = ref('')
 const board = ref<{ project: Project; milestones: Milestone[]; tasks: Task[]; codebases: ProjectCodebase[]; orgs: ProjectOrg[]; access: string;
                     files?: { name: string; address: string }[]; manages_members: boolean; findings: number; records: { id: string; title: string; day: string }[];
                     agents: { tasks: { ref: string; agent: string; at: string; via: string }[]; waiting: { agent: string; since: string }[] };
-                    people_did: Action[]; changed_by_others?: Record<string, { at: string; who: string }> } | null>(null)
+                    fork?: { origin: string; captured_at: string } | null; people_did: Action[]; changed_by_others?: Record<string, { at: string; who: string }> } | null>(null)
 const open = ref<Full | null>(null)
 // Room on the board for the docked task panel: what the panel covers past the page's own margin.
 const page = ref<HTMLElement | null>(null)
@@ -1417,6 +1417,8 @@ function keepRecordsOpen(open: boolean) {
       </form>
       <p v-if="error" class="kb-error kbp-error">{{ error }}</p>
 
+      <p v-if="board?.fork" class="kb-dim">Fork of {{ key }} from {{ board.fork.origin }} ·
+        <time :datetime="board.fork.captured_at">{{ when(board.fork.captured_at) }}</time></p>
       <div v-if="board && !focus && (board.project.description || manages || shared)" class="kbp-context"
            :class="{ empty: !board.project.description && !editingContext, folded: narrow && !aboutOpen && !editingContext && board.project.description }">
         <template v-if="editingContext">
@@ -1770,7 +1772,7 @@ function keepRecordsOpen(open: boolean) {
         <h3>Links</h3>
         <ul class="kbp-links">
           <li v-for="l in open.links" :key="l.kind + l.target"><span class="kb-dim kbp-dim">{{ l.kind }}</span>
-            <button v-if="l.kind === 'task' || l.kind === 'blocks'" class="kbp-reflink" @click="show({ ref: l.target })">{{ l.target }}</button>
+            <button v-if="(l.kind === 'task' || l.kind === 'blocks') && !l.target.startsWith('https://')" class="kbp-reflink" @click="show({ ref: l.target })">{{ l.target }}</button>
             <a v-else-if="sourceHref(l.kind, l.target, l.label)" :href="sourceHref(l.kind, l.target, l.label)" target="_blank" rel="noopener">{{ l.label || l.target }}</a><span v-else>{{ l.label || l.target }}</span>
             <button v-if="editable" class="kb-link kbp-link" title="Remove" @click="addLink(true, l)">✕</button></li>
         </ul>

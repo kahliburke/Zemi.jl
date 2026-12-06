@@ -170,7 +170,7 @@ const GROUPS: [string, string, (s: Source) => boolean][] = [
 const groups = computed(() => GROUPS.map(([title, kind, pick]) => ({ title, kind, items: (f.value?.sources ?? []).filter(pick) }))
                                     .filter(g => g.items.length))
 // A finding is on this page already.
-const sourceHref = (s: Source) => s.kind === 'finding' ? `#${s.target}` : refSourceHref(s.kind, s.target, s.label)
+const sourceHref = (s: Source) => s.kind === 'finding' && !s.target.startsWith('https://') ? `#${s.target}` : refSourceHref(s.kind, s.target, s.label)
 const sourceName = (s: Source) =>
   s.kind === 'code' ? splitCodeTarget(s.target)[1] :
   s.kind === 'result' && s.target.startsWith('media/') ? s.target.split('/').pop()! :

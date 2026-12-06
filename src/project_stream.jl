@@ -27,20 +27,22 @@ function stream_private(r)
 end
 
 route!("POST", "/api/projects/:key/stream-grants"; need = "tasks.edit", project = MAINTAIN) do c
+    contents = get(json_body(c), "contents", "files")
+    contents in ("files", "project") || throw(ArgumentError("Unknown stream contents"))
     token = "zps_" * new_secret()
     expires = iso_in(Day(90))
     id = transaction(c.kb) do
         pid = stream_grant_project(c)
         insert_row!(c.kb, """INSERT INTO project_stream_grants
-            (project_id, issued_by, token_hash, created_at, expires_at) VALUES (?, ?, ?, ?, ?)""",
-            (pid, c.caller.user_id, secret_hash(token), now_iso(), expires))
+            (project_id, issued_by, token_hash, created_at, expires_at, contents) VALUES (?, ?, ?, ?, ?, ?)""",
+            (pid, c.caller.user_id, secret_hash(token), now_iso(), expires, contents))
     end
-    stream_private(json_response((; id, token, expires_at = expires, scope = "project:$(uppercase(c[:key])):read")))
+    stream_private(json_response((; id, token, contents, expires_at = expires, scope = "project:$(uppercase(c[:key])):read")))
 end
 
 route!("GET", "/api/projects/:key/stream-grants"; need = "tasks.edit", project = MAINTAIN) do c
     pid = stream_grant_project(c)
-    stream_private(json_response(query(c.kb, """SELECT id, created_at, expires_at FROM project_stream_grants
+    stream_private(json_response(query(c.kb, """SELECT id, created_at, expires_at, contents FROM project_stream_grants
         WHERE project_id = ? ORDER BY id""", (pid,))))
 end
 
@@ -58,13 +60,13 @@ stream_file_rows(kb, pid) = query(kb, """SELECT f.name, f.hash, m.size FROM proj
 function stream_grant(kb, req, key)
     auth = HTTP.header(req, "Authorization", "")
     startswith(auth, "Bearer zps_") || return nothing
-    rows = query(kb, """SELECT g.project_id, g.issued_by FROM project_stream_grants g
+    rows = query(kb, """SELECT g.project_id, g.issued_by, g.contents FROM project_stream_grants g
         JOIN projects p ON p.id = g.project_id WHERE p.key = ? AND g.token_hash = ? AND g.expires_at > ?""",
         (key, secret_hash(auth[8:end]), now_iso()))
     isempty(rows) && return nothing
     grant = only(rows)
     issuer = account_caller(kb, grant.issued_by, :session)
-    return stream_manager(kb, issuer, key) ? grant.project_id : nothing
+    return stream_manager(kb, issuer, key) ? grant : nothing
 end
 
 function project_stream_response(kb, req, parts)
@@ -73,14 +75,20 @@ function project_stream_response(kb, req, parts)
     key = parts[4]
     # Resolve the grant and the object together. SQLite may reuse a deleted project's id.
     object = transaction(kb) do
-        pid = stream_grant(kb, req, key)
-        pid === nothing && return HTTP.Response(401, ["WWW-Authenticate" => "Bearer"])
+        grant = stream_grant(kb, req, key)
+        grant === nothing && return HTTP.Response(401, ["WWW-Authenticate" => "Bearer"])
+        pid = grant.project_id
+        if length(parts) == 5 && parts[5] == "manifest"
+            grant.contents == "project" || return HTTP.Response(403)
+            return fork_manifest(kb, key, grant.issued_by)
+        end
         if length(parts) == 5 && parts[5] == "files"
             return json_response((; format = 1, kind = "project-files", project = key, files = stream_file_rows(kb, pid)))
         end
         length(parts) == 6 && parts[5] == "objects" || return HTTP.Response(404)
         hash = parts[6]
         occursin(PROJECT_STREAM_HASH, hash) || return HTTP.Response(404)
+        grant.contents == "project" && return fork_object(kb, key, hash, grant.issued_by)
         size = scalar(kb, """SELECT m.size FROM project_files f JOIN media m ON m.hash = f.hash
             WHERE f.project_id = ? AND f.hash = ? LIMIT 1""", (pid, hash))
         return ismissing(size) ? HTTP.Response(404) : (; hash, size)
@@ -114,13 +122,18 @@ Base.show(io::IO, s::ProjectFileStore) = print(io, "ProjectFileStore(", repr(s.o
 
 function read_object(s::ProjectFileStore, key::AbstractString; client = nothing, max_bytes::Int = 64 * 1024^2)
     hash = startswith(key, "objects/") ? chop(key; head = 8, tail = 0) : ""
-    key == "files" || occursin(PROJECT_STREAM_HASH, hash) || throw(ArgumentError("Invalid project stream object"))
+    key in ("files", "manifest") || occursin(PROJECT_STREAM_HASH, hash) || throw(ArgumentError("Invalid project stream object"))
     0 <= max_bytes < typemax(Int) || throw(ArgumentError("Invalid byte limit"))
     buf = IOBuffer(; maxsize = max_bytes + 1)
     url = "$(s.origin)/federation/v1/projects/$(s.project)/$key"
-    r = HTTP.get(url, ["Authorization" => "Bearer $(s.token)"]; client, response_stream = buf,
+    r = try
+        HTTP.get(url, ["Authorization" => "Bearer $(s.token)"]; client, response_stream = buf,
                  cookies = false, redirect = false, status_exception = false, retry = false,
                  connect_timeout = 10, read_idle_timeout = 30, request_timeout = 120, decompress = false)
+    catch e
+        e isa InterruptException && rethrow()
+        upstream_failed("Could not read the project stream over HTTPS")
+    end
     r.status == 404 && return nothing
     r.status == 200 || error("Project stream returned HTTP $(r.status)")
     bytes = take!(buf)

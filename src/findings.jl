@@ -190,7 +190,7 @@ function check_findings!(kb::KB)
     marked = 0
     for f in query(kb, "SELECT id, recheck FROM findings WHERE archived_at IS NULL AND status != 'superseded'")
         reasons = String[]
-        for e in query(kb, "SELECT id, kind, target, basis FROM finding_evidence WHERE finding_id = ?", (f.id,))
+        for e in query(kb, "SELECT id, kind, target, basis FROM finding_evidence WHERE finding_id = ? AND foreign_basis = 0", (f.id,))
             now = evidence_basis(kb, e.kind, e.target)
             if ismissing(e.basis)
                 execute!(kb, "UPDATE finding_evidence SET basis = ? WHERE id = ?", (now, e.id))
@@ -215,7 +215,7 @@ compared with from then on, and the finding is no longer marked for a second loo
 function keep_finding!(kb::KB, ref::AbstractString; by::Actor)
     by.agent && error("Only a person says a finding still holds")
     id = finding_id(kb, ref)
-    for e in query(kb, "SELECT id, kind, target FROM finding_evidence WHERE finding_id = ?", (id,))
+    for e in query(kb, "SELECT id, kind, target FROM finding_evidence WHERE finding_id = ? AND foreign_basis = 0", (id,))
         execute!(kb, "UPDATE finding_evidence SET basis = ? WHERE id = ?", (evidence_basis(kb, e.kind, e.target), e.id))
     end
     execute!(kb, "UPDATE findings SET recheck = '[]', updated_at = ? WHERE id = ?", (now_iso(), id))

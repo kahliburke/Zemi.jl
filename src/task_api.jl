@@ -96,7 +96,7 @@ route!("GET", "/api/projects/:key"; need = "tasks.view", project = VIEW) do c
     i = findfirst(x -> x.key == key, projects(kb))
     i === nothing && not_found("No project $key")
     p = projects(kb)[i]
-    Dict("project" => Dict(pairs(p)), "statuses" => STATUS_JSON, "codebases" => Any[codebase_json(kb, x) for x in project_codebases(kb, key)],
+    Dict("project" => Dict(pairs(p)), "fork" => fork_provenance(kb, key), "statuses" => STATUS_JSON, "codebases" => Any[codebase_json(kb, x) for x in project_codebases(kb, key)],
          "orgs" => orgs_json(project_orgs(kb, key)),
          "access" => access_name(project_access(kb, c.caller, key)), "manages_members" => manages_members(kb, c.caller, key),
          "agents" => Dict(pairs(agents_at_work(kb, key))),

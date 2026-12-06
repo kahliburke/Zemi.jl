@@ -864,6 +864,7 @@ Base.@kwdef struct Config
     contact::String = ""
     semantic_scholar_key::String = ""
     about::AboutConfig = AboutConfig()
+    federation_author_emails::Bool = false
     summarizers::Vector{Summarizer} = default_summarizers()
     summarizer::String = "deepseek-v4.1-flash"
     code_summarizer::String = "deepseek-v4.1-flash"
@@ -1048,6 +1049,7 @@ function load_config(path::AbstractString = config_path())
         collection_prefix = get(t, "collection_prefix", d.collection_prefix),
         mutool = get(t, "mutool", d.mutool),
         contact = get(t, "contact", d.contact),
+        federation_author_emails = get(get(t, "federation", Dict()), "author_emails", false),
         semantic_scholar_key = get(t, "semantic_scholar_key", d.semantic_scholar_key),
         summarizers, summarizer,
         code_summarizer = get(t, "code_summarizer", d.code_summarizer),

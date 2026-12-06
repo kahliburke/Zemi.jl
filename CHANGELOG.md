@@ -11,6 +11,10 @@
 
 ### Changes
 
+- Projects can be forked directly between Zemi instances over HTTPS, with their task and note numbers,
+  edit histories, findings, library decisions and original attachment bytes. The destination board
+  records the source and snapshot date.
+
 - Shared services can give another Zemi instance read access to a project's kept files over
   HTTPS. `zemi verify-project-files` compares the names and original bytes on both instances.
 - Task notes can retain their public number when their local database row changes. Existing

@@ -7,6 +7,13 @@ const links = await import('../../docs/src/components/kbLinks.ts')
 const { href, sourceHref, refFor, refText, refsToMarkdown, setCodebase, onTaskRef, findReferences } =
   await import('../../docs/src/components/kbRefs.ts')
 
+test('a project fork keeps cross-project task and finding links on the source', () => {
+  for (const [kind, page, ref] of [['task', 'projects', 'LAKE-2'], ['blocks', 'projects', 'LAKE-2'], ['finding', 'findings', 'LAKE-F2']]) {
+    const target = `https://source.example.org/${page}#${ref}`
+    assert.equal(sourceHref(kind, target), target)
+  }
+})
+
 test('the kind of a document, from its id', async () => {
   const { documentKind, isArxivId, isCodebase, isRecord, hasAccess, citedAs, splitCodeTarget, kindNoun } = await import('../../docs/src/components/kbKinds.ts')
   assert.equal(documentKind('2401.00001'), 'paper')

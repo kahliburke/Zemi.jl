@@ -76,7 +76,7 @@ Answer a request to the knowledge base's one port: the API under `/api/`, and th
 current build. In the shared service (`shared`), for whoever signed in, with signing in under
 `/auth/`; run for one person, for whoever runs it, with changes only from this machine's pages.
 """
-function respond_service(kb::KB, req::HTTP.Request; shared::Bool)
+function respond_service(kb::KB, req::HTTP.Request; shared::Bool, import_project = fork_import_response)
     sh = kb.config.shared
     uri = HTTP.URI(req.target)
     params = HTTP.queryparams(uri)
@@ -89,8 +89,15 @@ function respond_service(kb::KB, req::HTTP.Request; shared::Bool)
         if length(parts) == 4 && parts[1:3] == ["api", "media", "upload"]
             # A file sent to an upload link: the link is its sender's credential (see media_upload).
             upload_response(kb, req, parts[4])
+        elseif shared && parts == ["federation", "v1", "import"]
+            stream_private(import_project(kb, req))
         elseif shared && length(parts) >= 3 && parts[1:3] == ["federation", "v1", "projects"]
-            stream_private(project_stream_response(kb, req, parts))
+            stream_private(try
+                project_stream_response(kb, req, parts)
+            catch e
+                e isa Refusal || rethrow()
+                json_response((; error=e.msg); status=e.status)
+            end)
         elseif !shared && oauth && parts != ["oauth", "authorize"]
             # Run for one person, a client connects as it would to the shared service: what it asks
             # here, before the owner has approved it, needs no key. Approving it does (below).

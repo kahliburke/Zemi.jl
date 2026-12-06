@@ -19,6 +19,9 @@ const CLI_HELP = """
                                          published dataset first); --unread also reads papers only recorded;
                                          --resummarize lets it replace agent summaries for more than a few
     zemi publish                         publish this knowledge base's stream of the dataset
+    zemi fork-project ORIGIN KEY         pull a project using its source and destination grants
+    zemi verify-project ORIGIN KEY       compare a fork with the current source snapshot
+    zemi read-fork-papers KEY            ingest missing public arXiv library papers on this instance
     zemi verify-project-files ORIGIN KEY compare this project's kept file names and bytes with a source Zemi,
                                          using its project read grant in ZEMI_PROJECT_READ_TOKEN
     zemi pull                            import the dataset's streams
@@ -224,6 +227,27 @@ function cli(args::AbstractVector{<:AbstractString})
             done()
             println("Wrote $(r.documents) documents, $(r.links) links and $(r.findings) findings to $(rest[1])" *
                     (isempty(r.incomplete) ? "" : "; $(length(r.incomplete)) without vectors Qdrant no longer has: $(join(r.incomplete, ", "))"))
+        elseif cmd in ("fork-project", "verify-project")
+            length(rest) == 2 || error("Usage: zemi $cmd HTTPS_ORIGIN PROJECT_KEY")
+            store = ProjectFileStore(rest[1], rest[2], ENV["ZEMI_PROJECT_READ_TOKEN"])
+            if cmd == "verify-project"
+                report = verify_project_fork(kb(), store)
+                println(JSON.json(report))
+                return report.matches ? 0 : 1
+            end
+            db = kb()
+            token = ENV["ZEMI_PROJECT_IMPORT_TOKEN"]
+            grant = fork_grant(db, token)
+            result = pull_project!(db, store, token)
+            println(JSON.json(result))
+            if result.created && grant.read_papers == 1
+                return all(r -> r.ok, read_fork_papers!(db, store.project)) ? 0 : 1
+            end
+        elseif cmd == "read-fork-papers"
+            length(rest) == 1 || error("Usage: zemi read-fork-papers PROJECT_KEY")
+            results = read_fork_papers!(kb(), uppercase(rest[1]))
+            println("Read $(count(r -> r.ok, results)) of $(length(results)) missing papers")
+            return all(r -> r.ok, results) ? 0 : 1
         elseif cmd == "verify-project-files"
             length(rest) == 2 || error("Usage: zemi verify-project-files HTTPS_ORIGIN PROJECT_KEY")
             token = get(ENV, "ZEMI_PROJECT_READ_TOKEN", "")
