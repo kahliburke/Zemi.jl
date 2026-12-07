@@ -110,6 +110,7 @@ export function href(kind: string, target: string): string {
 // hold (named by its id rather than its title) on arXiv, a web page as itself, and a result (a file
 // attached) where it is served.
 export function sourceHref(kind: string, target: string, label = ''): string {
+  if (['task', 'blocks', 'finding'].includes(kind) && target.startsWith('https://')) return target
   if (kind === 'paper') return !isArxivId(target) || (label && label !== target) ? href(kind, target) : `https://arxiv.org/abs/${target}`
   if (kind === 'url') return /^https?:\/\//.test(target) ? target : ''
   if (kind === 'result') return target.startsWith('media/') ? mediaHref(target) : ''

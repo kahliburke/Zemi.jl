@@ -96,7 +96,7 @@ route!("GET", "/api/projects/:key"; need = "tasks.view", project = VIEW) do c
     i = findfirst(x -> x.key == key, projects(kb))
     i === nothing && not_found("No project $key")
     p = projects(kb)[i]
-    Dict("project" => Dict(pairs(p)), "statuses" => STATUS_JSON, "codebases" => Any[codebase_json(kb, x) for x in project_codebases(kb, key)],
+    Dict("project" => Dict(pairs(p)), "fork" => fork_provenance(kb, key), "statuses" => STATUS_JSON, "codebases" => Any[codebase_json(kb, x) for x in project_codebases(kb, key)],
          "orgs" => orgs_json(project_orgs(kb, key)),
          "access" => access_name(project_access(kb, c.caller, key)), "manages_members" => manages_members(kb, c.caller, key),
          "agents" => Dict(pairs(agents_at_work(kb, key))),
@@ -335,8 +335,7 @@ route!(c -> Dict("diff" => task_diff(c.kb, c[:task])), "GET", "/api/tasks/:task/
 
 route!("GET", "/api/tasks/:task/notes/:note/history"; need = "tasks.view", project = VIEW) do c
     note = something(tryparse(Int, c[:note]), 0)
-    any(e -> e.id == note, task(c.kb, c[:task]).activity) || not_found("No note $(c[:note]) on $(uppercase(c[:task]))")
-    Any[Dict(pairs(h)) for h in note_history(c.kb, note)]
+    Any[Dict(pairs(h)) for h in note_history(c.kb, c[:task], note)]
 end
 
 route!("POST", "/api/tasks/:task/resolve"; need = "tasks.edit", project = CONTRIBUTE) do c

@@ -11,6 +11,15 @@
 
 ### Changes
 
+- Projects can be forked directly between Zemi instances over HTTPS, with their task and note numbers,
+  edit histories, findings, library decisions and original attachment bytes. The destination board
+  records the source and snapshot date.
+
+- Shared services can give another Zemi instance read access to a project's kept files over
+  HTTPS. `zemi verify-project-files` compares the names and original bytes on both instances.
+- Task notes can retain their public number when their local database row changes. Existing
+  links keep their numbers, including links to questions, replies and edit history.
+
 - **Tools a notebook offers**: a function a hosted project's notebook declares with `@agent_tool` is
   served as `<project>_<name>`, run in its notebook on the project's server, to the people who reach
   the project as far as it asks (`access = :view`, or contributors by default), over `/mcp` and to

@@ -16,6 +16,9 @@ the milestone is due, by assignee (yours first), by when tasks last changed, or 
 ranked alike keep the dragged order. The browser keeps the choice. Sorted otherwise, dragging still
 moves a card between columns or under another task; reordering by hand needs the dragged order.
 
+A link such as `/projects#LAKE-2/25` opens note 25 of task `LAKE-2`. Notes in different
+tasks can share a number. Use both the task reference and the number when referring to a note.
+
 A subtask stays under its task wherever it is dragged, unless it is dropped onto another task, which
 puts it under that one. **Make it a task of its own**, on the subtask's page, takes it out.
 
@@ -594,3 +597,102 @@ there or paste an existing `media/<hash>/<name>` reference from that project and
 project**. This also works for attachments uploaded before the list was available. An agent can
 upload directly to the list by giving `media_upload` the project key. The file stays on the
 project even when no note links to it.
+
+## Comparing project files across instances
+
+A shared Zemi service can serve the files people explicitly kept on a project directly to
+another Zemi instance over HTTPS. On the receiving instance, run the following command against
+a project with the same key. Supply the source grant through the environment variable
+`ZEMI_PROJECT_READ_TOKEN`. The command exits successfully when both inventories and the bytes
+of every file match. An empty project on either side is a valid inventory.
+
+```sh
+zemi verify-project-files https://source.example.org LAKE
+```
+
+A signed-in project owner or administrator with maintainer access can use the following API.
+For browser writes, send the usual `X-Zemi: 1` header and the session cookie.
+
+| Method | Path | Result |
+| --- | --- | --- |
+| POST | `/api/projects/LAKE/stream-grants` | Issue a 90-day grant. The response includes its ID and its secret once. |
+| GET | `/api/projects/LAKE/stream-grants` | List grant IDs and expiry dates. |
+| POST | `/api/projects/LAKE/stream-grants/<id>/revoke` | Stop future reads with this grant. |
+
+The scope is `project:LAKE:read`. Authorization checks the project and the issuing person's
+current access on every read. Send the grant as an HTTP Bearer token to these two endpoints
+on the source origin. The receiving instance initiates the connection. When using an
+authenticating reverse proxy, route these specific GET endpoints to Zemi over HTTPS so Zemi can
+validate the grant. Keep the grant-management routes behind the usual login.
+
+| GET endpoint | Response |
+| --- | --- |
+| `/federation/v1/projects/LAKE/files` | JSON inventory with `kind: "project-files"`, `format: 1`, `project`, and `files`. Each entry contains the project-local name, SHA-256 hash and byte size. |
+| `/federation/v1/projects/LAKE/objects/<sha256>` | Original bytes of a file in that project's inventory. Several names can refer to these same bytes. |
+
+The file inventory covers the board's **Project files** section. For tasks, note attachments,
+findings and library state, use the project grant described below. Anyone who
+has already downloaded a file can retain that copy after its grant expires or is revoked.
+
+### Fork a project on another Zemi instance
+
+A fork belongs to the receiving instance. Its project board shows the source HTTPS origin and the
+snapshot date. Task numbers, including gaps, and links such as `/projects#LAKE-10/25` survive
+the copy. Subsequent edits belong to the instance where they were made.
+
+The following example uses the fictitious project `LAKE` and source `https://source.example.org`.
+The source requires a shared service. Both administrators use authenticated sessions and the usual
+`X-Zemi: 1` header for changes. Their reverse proxies must allow the corresponding Zemi federation
+routes to authenticate the requests.
+
+1. On the source, the project owner or administrator issues a grant with
+   `POST /api/projects/LAKE/stream-grants` and JSON body `{"contents":"project"}`. The response
+   includes the source read token. Existing grants and requests with an empty body cover kept files
+   only. A full grant covers the project's Markdown and historical texts, including earlier
+   revisions and the files they cite. Review that content before issuing the grant.
+2. On the destination, an administrator with configuration permission uses
+   `POST /api/federation/import-grants` with
+   `{"origin":"https://source.example.org","project":"LAKE","read_papers":true}`.
+   This issues a destination token for this origin and key for seven days, even if the project does
+   not yet exist. The issuer becomes the local maintainer. With `read_papers` (the default), a
+   successful new fork reads its missing public arXiv library papers on the destination. Set it
+   to `false` to pull a compatible knowledge dataset first, or to defer the reading.
+3. Send `POST /federation/v1/import` to the destination with the destination token in the
+   Authorization bearer header and the source token in the JSON field `source_token`. The
+   destination pulls directly from the registered HTTPS origin. It checks SHA-256 and length
+   before making a project visible. The response includes the project key, snapshot digest,
+   whether a project was created and the reading job ID when one was started.
+4. An operator on the destination can perform the same pull with `zemi fork-project ORIGIN KEY`,
+   using `ZEMI_PROJECT_READ_TOKEN` and `ZEMI_PROJECT_IMPORT_TOKEN` supplied by their secret manager.
+   `zemi verify-project ORIGIN KEY` uses only the source credential. Its JSON report compares
+   records, counts, task/event numbers, attachment names and content hashes. A difference gives a
+   nonzero exit code. `zemi read-fork-papers KEY` resumes missing arXiv reads locally.
+
+Retrying the same snapshot preserves local edits. An unrelated local project with the same key,
+or a newer source snapshot beneath an existing fork, is refused. Expiry, revocation and loss of
+the issuer's permissions stop further pulls. List destination grants with
+`GET /api/federation/import-grants`. Revoke a destination token with
+`POST /api/federation/import-grants/ID/revoke`; the source grant has its own revoke route above.
+
+The source serves a versioned manifest at `/federation/v1/projects/LAKE/manifest`. Its `object`
+names the SHA-256 of a JSON record containing the project, milestones, task tree and links,
+events, note revisions, findings with versions, comments and evidence, library items with their
+state and reasons, linked codebase identifiers, and the media inventory. Metadata and media bytes
+are retrieved through `objects/SHA256`. A changed or unavailable object requires a fresh pull.
+Limits per pull are 16 MiB for metadata, the destination's normal per-file upload limit, and 512 MiB
+of distinct media. Missing media or broken internal relationships prevent the import.
+
+Accounts and memberships are local. The source exports author display names. To also send author
+account identifiers, an operator can add this setting on the source.
+
+```toml
+[federation]
+author_emails = true
+```
+
+The destination associates these only with existing matching accounts. Email addresses
+typed into project content remain part of the text. Paper and codebase entries are references;
+a fork does not grant access to a local repository, copy PDFs or execute a referenced notebook.
+Structured task links and finding evidence that point to another project keep their source origin.
+Project chat, private notebook rooms, Git working directories and service configuration have their
+own access and storage rules and are outside the project bundle.

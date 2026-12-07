@@ -169,11 +169,12 @@ milestone descriptions, and findings (their write-ups, earlier versions and evid
 """
 function media_in_use(kb::KB)
     used = Set{String}(r.hash for r in query(kb, "SELECT DISTINCT hash FROM project_files"))
-    for sql in ("SELECT title || ' ' || body AS text FROM tasks", "SELECT text FROM task_events", "SELECT text FROM task_note_edits",
+    for sql in ("SELECT title || ' ' || body AS text FROM tasks", "SELECT text || ' ' || detail AS text FROM task_events", "SELECT text FROM task_note_edits",
+                "SELECT target || ' ' || label AS text FROM task_links", "SELECT why AS text FROM library",
                 "SELECT description AS text FROM projects", "SELECT description AS text FROM milestones",
                 "SELECT claim || ' ' || body || ' ' || status_reason AS text FROM findings",
                 "SELECT claim || ' ' || body || ' ' || status_reason AS text FROM finding_versions",
-                "SELECT target || ' ' || excerpt || ' ' || note AS text FROM finding_evidence",
+                "SELECT target || ' ' || excerpt || ' ' || note || ' ' || detail AS text FROM finding_evidence",
                 "SELECT text || ' ' || earlier AS text FROM finding_comments")
         for r in query(kb, "SELECT * FROM ($sql) WHERE text LIKE '%media/%'")
             foreach(m -> push!(used, m[1]), eachmatch(MEDIA_ADDRESS, coalesce(r.text, "")))

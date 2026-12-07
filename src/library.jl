@@ -113,6 +113,13 @@ function library(kb::KB, key::AbstractString; caller::Caller = local_caller(kb))
         push!(out, (; id = 0, kind = "codebase", target = c, label = label("codebase", c), why = "One of the project's codebases",
                       status = "kept", added_by = "", by_agent = false, added_at = "", tasks = String[], findings = String[]))
     end
+    for r in query(kb, "SELECT document,added_by,added_at FROM fork_codebases WHERE project_id=? ORDER BY position,document", (pid,))
+        c = String(r.document)
+        c in code && continue
+        push!(out, (; id=0, kind="codebase", target=c, label=c, why="Linked codebase on the source instance",
+                      status="kept", added_by=r.added_by, by_agent=false, added_at=r.added_at,
+                      tasks=get(tasks, ("codebase",c), String[]), findings=get(findings, ("codebase",c), String[])))
+    end
     for r in items
         kind, target = String(r.kind), String(r.target)
         kind == "codebase" && target in code && continue
