@@ -37,6 +37,8 @@
     mkpath(dirname(notebook))
     write(notebook,"# Synthetic field measurements")
     K.add_evidence!(source,"LAKE-F1"; kind="notebook", target="notebooks/measurements.jl", by=fern)
+    write(notebook,"# Updated synthetic field measurements")
+    @test K.check_findings!(source) == 1
     comment = K.comment_finding!(source,"LAKE-F1","First observation"; by=fern)
     K.edit_finding_comment!(source,"LAKE-F1",comment,"Revised observation"; by=fern)
     K.update_finding!(source, "LAKE-F1"; body="Documented observation", by=fern)
@@ -125,7 +127,8 @@
             @test K.scalar(target, "SELECT status FROM library WHERE target = '2401.00001'") == "proposed"
             @test K.scalar(target, "SELECT count(*) FROM finding_evidence") == 3
             @test K.scalar(target,"SELECT earlier FROM finding_comments") == K.scalar(source,"SELECT earlier FROM finding_comments")
-            @test K.check_findings!(target) == 0
+            @test K.check_findings!(target) == 1
+            @test K.finding(target,"LAKE-F1").recheck == K.finding(source,"LAKE-F1").recheck
             @test K.scalar(target, "SELECT count(*) FROM finding_versions") == 1
             @test any(item -> item.target == "code-fixture", K.library(target, "LAKE"))
             @test isempty(K.project_codebases(target, "LAKE"))
@@ -144,6 +147,8 @@
             @test_throws K.Refusal K.pull_project!(target, store, local_grant; client)
             @test_throws K.Refusal K.check_fork_destination(target, K.ProjectFileStore(origin, "MOSS", grant),
                                                             local_grant)
+            K.keep_finding!(target,"LAKE-F1"; by=fern)
+            @test K.check_findings!(target) == 0
             K.note_task!(target, r, "Local follow-up"; by=fern)
             @test !K.verify_project_fork(target, store; client).matches
             @test !K.pull_project!(target, store, import_grant; client).created

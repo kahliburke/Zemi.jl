@@ -188,8 +188,10 @@ it is now. Superseded and archived findings are left alone. Returns how many fin
 """
 function check_findings!(kb::KB)
     marked = 0
-    for f in query(kb, "SELECT id, recheck FROM findings WHERE archived_at IS NULL AND status != 'superseded'")
-        reasons = String[]
+    for f in query(kb, "SELECT id, recheck, fork_recheck FROM findings WHERE archived_at IS NULL AND status != 'superseded'")
+        # A fork carries its source's outstanding reviews. A local check can add a reason;
+        # acknowledging the finding clears the imported reasons as well.
+        reasons = String.(JSON.parse(f.fork_recheck))
         for e in query(kb, "SELECT id, kind, target, basis FROM finding_evidence WHERE finding_id = ? AND foreign_basis = 0", (f.id,))
             now = evidence_basis(kb, e.kind, e.target)
             if ismissing(e.basis)
@@ -218,7 +220,7 @@ function keep_finding!(kb::KB, ref::AbstractString; by::Actor)
     for e in query(kb, "SELECT id, kind, target FROM finding_evidence WHERE finding_id = ? AND foreign_basis = 0", (id,))
         execute!(kb, "UPDATE finding_evidence SET basis = ? WHERE id = ?", (evidence_basis(kb, e.kind, e.target), e.id))
     end
-    execute!(kb, "UPDATE findings SET recheck = '[]', updated_at = ? WHERE id = ?", (now_iso(), id))
+    execute!(kb, "UPDATE findings SET recheck = '[]', fork_recheck = '[]', updated_at = ? WHERE id = ?", (now_iso(), id))
     tasks_changed!()
     return nothing
 end

@@ -1,7 +1,8 @@
 # A one-time project fork. All references on the wire use public keys, task and note numbers, or
 # milestone names. Only the columns below can cross the boundary in format 1.
 migration!(43,
-           ["ALTER TABLE finding_evidence ADD COLUMN foreign_basis INTEGER NOT NULL DEFAULT 0",
+           ["ALTER TABLE findings ADD COLUMN fork_recheck TEXT NOT NULL DEFAULT '[]'",
+            "ALTER TABLE finding_evidence ADD COLUMN foreign_basis INTEGER NOT NULL DEFAULT 0",
             "ALTER TABLE project_stream_grants ADD COLUMN contents TEXT NOT NULL DEFAULT 'files'",
             """CREATE TABLE project_import_grants (
                 id INTEGER PRIMARY KEY AUTOINCREMENT, origin TEXT NOT NULL, project TEXT NOT NULL,
@@ -297,7 +298,7 @@ function fork_apply!(kb, data, owner)
     findings = Dict{Int,Int}()
     for f in r["findings"]
         f["number"] isa Int && 0 < f["number"] < project["next_finding"] || error("Invalid finding number")
-        findings[f["number"]] = fork_insert!(kb, "findings", f; project_id=pid)
+        findings[f["number"]] = fork_insert!(kb, "findings", f; project_id=pid, fork_recheck=f["recheck"])
     end
     for table in ("finding_versions", "finding_evidence", "finding_comments"), row in r[table]
         fid = findings[row["finding"]]
