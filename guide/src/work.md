@@ -122,7 +122,8 @@ encrypted so only that browser can read it. The service signs what it sends with
 kept in the data folder as `push_key`.
 
 A project's **library** holds the papers, notebooks and codebases it works from, each with why it
-matters. An agent's addition is proposed until a person keeps it.
+matters. What a person or an agent puts in is in it at once; one a person takes out stays out until
+someone adds it again.
 
 ### What a project researches
 
@@ -133,8 +134,7 @@ it. An agent may propose a focus area (`project_focus`); a maintainer keeps it.
 
 Each paper read is rated for the projects as it is classified, against each brief and the library
 papers nearest it: unrelated, peripheral, related or central, with a sentence on why. A paper rated
-related or central goes into the project's library at once, marked as the judge's. One taken out is
-declined for the project and stays out until someone adds it. The library lists papers by rating, and
+related or central goes into the project's library at once, marked as the judge's. The library lists papers by rating, and
 a paper's page shows its rating for each project the reader sees.
 
 Changing a project's focus areas, description or active milestone starts a judging of its papers:
@@ -266,8 +266,8 @@ groups = { 6748949 = "RB" }       # a group's id, and the project whose library 
 
 Zotero's types are often wrong: a data set or a news story filed as a document, a data set as a
 journal article. So the summarizer first sorts each new or changed item as a paper, a resource (and
-of which type), a codebase, or nothing to bring in. An item it is unsure of comes in proposed in the
-project's library, with its reason, for a person to keep or drop.
+of which type), a codebase, or nothing to bring in. An item it is unsure of comes into the project's
+library with its reason, for a person to take out if it is wrong.
 
 Each hour it reads the items changed since its last run. A work with a DOI comes in as a paper when
 a copy can be read: its arXiv copy (which OpenAlex knows, or a search of arXiv by its title finds),

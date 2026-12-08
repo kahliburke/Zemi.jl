@@ -251,7 +251,7 @@ read sooner.
 
 By default runs as a background job and returns its id; poll it with `job_status`. With
 `wait=true`, runs in the call and returns the result (use for a few papers only). With `project`,
-those read are proposed for that project's library, with `why` they matter there.
+those read are put in that project's library, with `why` they matter there.
 """
 function ingest_tool(papers::String; wait::Bool = false, project::String = "", why::String = "")::String
     ids = split_list(papers)
@@ -283,7 +283,7 @@ Add a paper that is not on arXiv from a PDF file on this machine, and (unless `i
 process it like any other: parse, summarize, embed. Returns its id (`doc-…`, from the file's
 contents, so the same file is never added twice). `title` and the abstract default to what
 the PDF shows; `authors` is comma-separated; `added_by` records who added it. With `project`, it is
-proposed for that project's library, with `why` it matters there.
+put in that project's library, with `why` it matters there.
 """
 function add_pdf_tool(path::String; title::String = "", authors::String = "", added_by::String = "",
                       ingest::Bool = true, project::String = "", why::String = "")::String
@@ -305,7 +305,7 @@ function shelve_for_tool(project::AbstractString, ids; why::AbstractString = "",
                          caller::Caller = tool_caller())
     isempty(strip(project)) && return ""
     foreach(id -> library_add!(kb(), project, "@" * id; why, by, caller), ids)
-    return " Proposed for $(uppercase(strip(project)))'s library."
+    return " Put in $(uppercase(strip(project)))'s library."
 end
 tool!("add_pdf", add_pdf_tool; need = nothing, timeout_ms = 1_800_000)
 

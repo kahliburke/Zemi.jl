@@ -21,6 +21,8 @@
   nearest it. Papers rated related or central go into the project's library at once; one taken out
   is not put back. The arXiv watch rates new papers for the projects, and takes in one central to a
   project. Papers can be added on the site straight into a project's library.
+- What an agent puts in a project's library is in it at once, as a person's is, and the proposals
+  waiting are kept. A person takes out what does not belong; the judge does not put it back.
 
 ### Fixes
 

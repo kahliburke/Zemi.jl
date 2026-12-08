@@ -279,10 +279,6 @@ route!("POST", "/api/projects/:key/library"; need = "tasks.edit", project = CONT
     library_add!(c.kb, c[:key], get(d, "source", ""); why = get(d, "why", ""), by = person_of(c), c.caller)
     library_reply(c)
 end
-route!("POST", "/api/projects/:key/library/:item/keep"; need = "tasks.edit", project = CONTRIBUTE) do c
-    library_keep!(c.kb, c[:key], something(tryparse(Int, c[:item]), 0); by = person_of(c))
-    library_reply(c)
-end
 route!("POST", "/api/projects/:key/library/:item/delete"; need = "tasks.edit", project = CONTRIBUTE) do c
     library_remove!(c.kb, c[:key], something(tryparse(Int, c[:item]), 0); by = person_of(c))
     library_reply(c)

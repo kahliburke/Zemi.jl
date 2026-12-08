@@ -263,7 +263,7 @@ function projects_to_judge(kb::KB, id::AbstractString)
     shelves = Dict(k => String[] for k in keys_)
     whys = Dict{Tuple{String,String},String}()
     for r in query(kb, """SELECT p.key, l.target, l.why FROM library l JOIN projects p ON p.id = l.project_id
-                          WHERE l.kind = 'paper' AND l.status = 'kept' AND l.target != ? AND p.archived = 0""", (id,))
+                          WHERE l.kind = 'paper' AND l.target != ? AND p.archived = 0""", (id,))
         haskey(shelves, r.key) || continue
         push!(shelves[r.key], String(r.target))
         whys[(String(r.key), String(r.target))] = String(r.why)
@@ -426,7 +426,7 @@ function judge_project!(kb::KB, key::AbstractString; progress = msg -> nothing, 
     basis = project_basis(kb, k)
     stale = [String(r.target) for r in query(kb, """SELECT l.target FROM library l
                                                     LEFT JOIN project_relevance r ON r.project_id = l.project_id AND r.doc_id = l.target
-                                                    WHERE l.project_id = ? AND l.kind = 'paper' AND l.status = 'kept'
+                                                    WHERE l.project_id = ? AND l.kind = 'paper'
                                                       AND (r.basis IS NULL OR r.basis != ?)""", (pid, basis))
              if judged_for_projects(kb, String(r.target))]
     progress("looking for papers near $k")
@@ -457,7 +457,7 @@ function rate_batch_for_project!(kb::KB, k::AbstractString, batch; basis::Abstra
                                                     Tuple(ids)))
     shelf = Dict(String(r.target) => (String(coalesce(r.title, r.target)), String(r.why)) for r in
                  query(kb, """SELECT l.target, l.why, p.title FROM library l LEFT JOIN papers p ON p.doc_id = l.target
-                              WHERE l.project_id = ? AND l.kind = 'paper' AND l.status = 'kept'""", (project_id(kb, k),)))
+                              WHERE l.project_id = ? AND l.kind = 'paper'""", (project_id(kb, k),)))
     vectors = paper_vectors(kb, [ids; collect(keys(shelf))])
     io = IOBuffer()
     print(io, project_brief(kb, k), "Papers to judge for it:\n\n")
@@ -523,7 +523,7 @@ function library_out_of_date(kb::KB, key::AbstractString)
     return any(r -> judged_for_projects(kb, String(r.target)),
                query(kb, """SELECT l.target FROM library l
                             LEFT JOIN project_relevance r ON r.project_id = l.project_id AND r.doc_id = l.target
-                            WHERE l.project_id = ? AND l.kind = 'paper' AND l.status = 'kept' AND (r.basis IS NULL OR r.basis != ?)""",
+                            WHERE l.project_id = ? AND l.kind = 'paper' AND (r.basis IS NULL OR r.basis != ?)""",
                      (pid, basis)))
 end
 
@@ -579,3 +579,6 @@ project_watch(kb::KB, key::AbstractString; limit::Integer = 8) =
                            WHERE r.project_id = ? AND r.relevance >= 2
                              AND w.doc_id NOT IN (SELECT target FROM library_declined WHERE project_id = r.project_id)
                            ORDER BY w.published DESC, r.relevance DESC LIMIT ?""", (project_id(kb, key), limit))]
+
+# What agents put in a library is in it at once, as the judge's is: the proposals waiting are kept.
+migration!(42, ["UPDATE library SET status = 'kept' WHERE status = 'proposed'"])

@@ -122,7 +122,7 @@ top of zotero.jl), kept in `project`'s library ("" for none), and return its doc
 for a repository it links, the paper its DOI has a copy of, else a resource. With the prescreen's
 verdict on it (`sorted`, see [`zotero_prescreen`](@ref)), a work it does not take for a paper is not
 looked for as one, a resource has the type it gives, an item to skip is not brought in, and one it is
-unsure of is proposed in the library, with its reason, for a person to keep. `nothing` for an item
+unsure of is in the library with its reason, as the prescreen's, for a person to take out if it is wrong. `nothing` for an item
 not brought in.
 """
 function zotero_item!(kb::KB, item, notes::AbstractVector{<:AbstractString}; project::AbstractString, source::AbstractString = "zotero",
@@ -132,10 +132,10 @@ function zotero_item!(kb::KB, item, notes::AbstractVector{<:AbstractString}; pro
     isempty(title) && return nothing
     as = sorted === nothing ? "" : sorted.as
     as == "skip" && return nothing
-    proposed = sorted !== nothing && !sorted.sure
-    why = proposed ? "Sorted by the Zotero prescreen as $(isempty(sorted.type) ? as : sorted.type), unsure: $(sorted.why)" : ""
+    unsure = sorted !== nothing && !sorted.sure
+    why = unsure ? "Sorted by the Zotero prescreen as $(isempty(sorted.type) ? as : sorted.type), unsure: $(sorted.why)" : ""
     url, doi = strip(get(d, "url", "")), strip(get(d, "DOI", ""))
-    keep(id) = (isempty(project) || library_add!(kb, project, id; why, by = Actor(something(by, source), proposed)); id)
+    keep(id) = (isempty(project) || library_add!(kb, project, id; why, by = Actor(something(by, source), unsure)); id)
     if code_host_repository(url) && as in ("", "codebase")
         return keep(link_repository!(kb, url))
     end
@@ -156,7 +156,7 @@ function zotero_item!(kb::KB, item, notes::AbstractVector{<:AbstractString}; pro
                  url, doi, note = join(filter(!isempty, [strip(get(d, "abstractNote", "")); notes]), "\n\n"),
                  container = zotero_container(d), publisher = zotero_publisher(d), accessed = zotero_accessed(d, notes),
                  projects = isempty(project) ? String[] : [project])
-    return first(put_resource!(kb, source, r; by, proposed, why, read = READ_PUT[]))
+    return first(put_resource!(kb, source, r; by, sorted = unsure, why, read = READ_PUT[]))
 end
 
 # ── The prescreen ─────────────────────────────────────────────────────────────────────────────────

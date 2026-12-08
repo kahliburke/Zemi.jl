@@ -471,17 +471,15 @@ end
     me, bot = K.person("Rowan"), K.agent("Claude for Rowan")
     K.create_project!(kb, "Edge"; key = "ED", by = me)
     add_papers!(kb, ["2609.00001", "2609.00002"])
-    # A person's item is kept, with why it matters; an agent's is proposed until a person keeps it.
+    # Each item is in the library at once, with why it matters, and who put it in.
     a = K.library_add!(kb, "ED", "@arXiv:2609.00001"; why = "The scan's method.", by = me)
     b = K.library_add!(kb, "ED", "2609.00002"; why = "A rival result.", by = bot)
-    @test [(x.target, x.status) for x in K.library(kb, "ED")] == [("2609.00001", "kept"), ("2609.00002", "proposed")]
-    @test_throws "Only a person" K.library_keep!(kb, "ED", b; by = bot)
+    @test [(x.target, x.by_agent) for x in K.library(kb, "ED")] == [("2609.00001", false), ("2609.00002", true)]
     @test_throws "No paper" K.library_add!(kb, "ED", "2609.99999"; by = me)
     @test_throws "A library holds" K.library_add!(kb, "ED", "@ED-1"; by = me)
     @test K.library_add!(kb, "ED", "2609.00001"; why = "Its method.", by = me) == a && first(K.library(kb, "ED")).why == "Its method."
-    K.library_keep!(kb, "ED", b; by = me)
-    @test all(x -> x.status == "kept", K.library(kb, "ED")) && K.library_papers(kb, "ED") == Set(["2609.00001", "2609.00002"])
-    @test_throws "only what an agent proposed" K.library_remove!(kb, "ED", a; by = bot)
+    @test K.library_papers(kb, "ED") == Set(["2609.00001", "2609.00002"])
+    @test_throws "only what an agent put in" K.library_remove!(kb, "ED", a; by = bot)
     # What cites an item: the project's tasks that link to it, and its findings that rest on it.
     t = K.create_task!(kb, "ED", "Reproduce the scan"; by = me)
     K.link_task!(kb, t, "paper", "2609.00001"; by = me)
@@ -497,8 +495,8 @@ end
     # The libraries holding a source, for its page, named there as a full reference.
     K.create_project!(kb, "Wall"; key = "WA", by = me)
     K.library_add!(kb, "WA", "@[2609.00002](paper:2609.00002)"; by = bot)
-    @test K.library_holding(kb, "paper", "2609.00002") == Dict("ED" => (; id = b, status = "kept", why = "A rival result."),
-                                                              "WA" => (; id = b + 1, status = "proposed", why = ""))
+    @test K.library_holding(kb, "paper", "2609.00002") == Dict("ED" => (; id = b, why = "A rival result."),
+                                                              "WA" => (; id = b + 1, why = ""))
     @test K.library_holding(kb, "codebase", code)["ED"].id == 0
     # Searching within it.
     @test [h.doc_id for h in K.search(kb, "2609.00002 2609.00001"; only = Set(["2609.00001"]))] == ["2609.00001"]
@@ -537,9 +535,9 @@ end
     # until a person adds it.
     i = K.include_in_library!(kb, "BL", "2609.00001"; why = "Measures bleaching thresholds.")
     x = only(K.library(kb, "BL"))
-    @test (x.status, x.added_by, x.by_agent, x.why) == ("kept", K.LIBRARY_JUDGE, true, "Measures bleaching thresholds.")
+    @test (x.added_by, x.by_agent, x.why) == (K.LIBRARY_JUDGE, true, "Measures bleaching thresholds.")
     @test K.include_in_library!(kb, "BL", "2609.00001"; why = "Again.") === nothing
-    @test_throws "only what an agent proposed" K.library_remove!(kb, "BL", i; by = bot)
+    @test_throws "only what an agent put in" K.library_remove!(kb, "BL", i; by = bot)       # not the judge's
     K.library_remove!(kb, "BL", i; by = me)
     @test isempty(K.library(kb, "BL")) && K.include_in_library!(kb, "BL", "2609.00001"; why = "Again.") === nothing
     declined() = [String(r.target) for r in K.query(kb, "SELECT target FROM library_declined")]
@@ -547,7 +545,7 @@ end
     K.library_add!(kb, "BL", "2609.00001"; by = me)
     @test isempty(declined())
     K.library_remove!(kb, "BL", only(K.library(kb, "BL")).id; by = me)
-    # What an agent proposed and takes back itself is not declined.
+    # What an agent put in and takes back itself is not declined.
     b = K.library_add!(kb, "BL", "2609.00002"; by = bot)
     K.library_remove!(kb, "BL", b; by = bot)
     @test K.include_in_library!(kb, "BL", "2609.00002"; why = "Recovery rates.") !== nothing
@@ -557,8 +555,13 @@ end
     status, body = post(Dict("arxiv" => "2609.00003", "read" => false, "project" => "BL", "why" => "Recovery after a mass bleaching."))
     @test status == 200 && body["ids"] == ["2609.00003"]
     x = only(x for x in K.library(kb, "BL") if x.target == "2609.00003")
-    @test (x.status, x.why, x.by_agent) == ("kept", "Recovery after a mass bleaching.", false)
+    @test (x.why, x.by_agent) == ("Recovery after a mass bleaching.", false)
     @test post(Dict("arxiv" => "2609.00004", "read" => false, "project" => "NONE"))[1] == 404
+    # An agent's proposals are judged for the project too, to help whoever keeps them.
+    K.create_project!(kb, "Recovery"; key = "RC", by = me)
+    @test !K.library_out_of_date(kb, "RC")
+    K.library_add!(kb, "RC", "2609.00001"; by = bot)
+    @test K.library_out_of_date(kb, "RC")
     close(kb)
 end
 
@@ -807,11 +810,11 @@ end
         @test tried == ["10.1/rain"] && !ismissing(K.paper_id(kb, "2401.00003"))
         resource(title) = only(r.doc_id for r in K.query(kb, "SELECT doc_id, title FROM papers WHERE kind = 'resource'") if r.title == title)
         @test K.resource_row(kb, resource("A digital elevation model")).type == "dataset"
-        # One it is unsure of is proposed, with its reason; the rest are kept; a placeholder is not brought in.
+        # One it is unsure of comes in as the prescreen's, with its reason; a placeholder is not brought in.
         lib = Dict(x.target => x for x in K.library(kb, "WE"))
         news = resource("Floods in the south")
-        @test K.resource_row(kb, news).type == "news" && lib[news].status == "proposed" && occursin("perhaps a report", lib[news].why)
-        @test lib["2401.00003"].status == "kept" && lib[resource("A digital elevation model")].status == "kept"
+        @test K.resource_row(kb, news).type == "news" && lib[news].by_agent && occursin("perhaps a report", lib[news].why)
+        @test !lib["2401.00003"].by_agent && !lib[resource("A digital elevation model")].by_agent
         @test K.scalar(kb, "SELECT count(*) FROM papers WHERE title = 'Untitled stub'") == 0
         # One the model left out is tried again in the next run, and only it is asked about.
         @test K.state(run)["retry"] == Dict("1" => ["L1"])

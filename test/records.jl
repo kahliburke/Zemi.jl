@@ -164,8 +164,8 @@ end
         K.create_project!(kb, "Floods"; key = "FL", owner = nothing, by = K.person("Bea"))
         r, _ = K.put_resource!(kb, "zotero", K.Resource(; key = "EF56", title = "Bali flood facts so far", type = "news", projects = ["FL"],
                                                         container = "Tempo English", url = "https://example.org/floods?id=1_2");
-                                proposed = true)
-        @test [(x.target, x.status) for x in K.library(kb, "FL")] == [(r, "proposed")]
+                                sorted = true)
+        @test [(x.target, x.by_agent) for x in K.library(kb, "FL")] == [(r, true)]
         # Cited: a news story is an article in its newspaper, its address as it is.
         bib = K.bib_entry(kb, r)
         @test startswith(bib, "@article{$(K.cite_key(kb, r)),") && occursin("journal = {Tempo English}", bib) && occursin("url = {https://example.org/floods?id=1_2}", bib)

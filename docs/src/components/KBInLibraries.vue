@@ -9,7 +9,7 @@ import { projectHref } from './kbLinks'
 import { mode, connect, can, getJSON, post } from './kbApi'
 
 const props = defineProps<{ kind: 'paper' | 'notebook' | 'codebase'; target: string }>()
-type Item = { id: number; status: string; why: string }
+type Item = { id: number; why: string }
 // The judge's rating of the paper for the project (see src/project_research.jl).
 type Rating = { relevance: number; note: string; current: boolean }
 type Project = { key: string; name: string; access: string; library: Item | null; rating?: Rating | null }
@@ -33,7 +33,7 @@ const holding = computed(() => projects.value.filter(p => p.library))
 // The projects that judged the paper without keeping it: their ratings say why it is not in their library.
 const judgedOnly = computed(() => projects.value.filter(p => !p.library && p.rating))
 const rated = (r: Rating) => `${LEVEL[r.relevance]} for the project${r.current ? '' : ', before its brief changed'}${r.note ? ': ' + r.note : ''}`
-const tip = (p: Project) => [p.name, p.library?.why, p.library?.status === 'proposed' ? 'proposed' : '', p.rating ? rated(p.rating) : '']
+const tip = (p: Project) => [p.name, p.library?.why, p.rating ? rated(p.rating) : '']
   .filter(Boolean).join(' · ')
 const open = computed(() => can('tasks.edit') ? projects.value.filter(p => !p.library && ['contributor', 'maintainer'].includes(p.access)) : [])
 const source = () => props.kind === 'codebase' ? props.target : `@[${props.target}](${props.kind}:${props.target})`
@@ -56,7 +56,7 @@ async function add() {
   <section v-if="holding.length || judgedOnly.length || open.length" class="kbil">
     <span class="kbil-label">In libraries:</span>
     <span v-if="!holding.length" class="kbil-dim">none yet</span>
-    <a v-for="p in holding" :key="p.key" class="kbil-project" :class="{ proposed: p.library?.status === 'proposed' }"
+    <a v-for="p in holding" :key="p.key" class="kbil-project"
        :href="projectHref(p.key)" :title="tip(p)">{{ p.key }}<span v-if="p.rating" class="kbil-level"
        :class="{ stale: !p.rating.current }"> · {{ LEVEL[p.rating.relevance] }}</span></a>
     <a v-for="p in judgedOnly" :key="p.key" class="kbil-project judged" :href="projectHref(p.key)" :title="tip(p)">{{ p.key }}<span
@@ -80,7 +80,6 @@ async function add() {
 .kbil-dim { color: var(--vp-c-text-3); }
 .kbil-project { font-family: var(--vp-font-family-mono); font-size: 0.8rem; padding: 0.05rem 0.5rem; border-radius: 999px;
                 background: var(--vp-c-brand-soft); text-decoration: none; }
-.kbil-project.proposed { background: var(--vp-c-warning-soft); color: var(--vp-c-warning-1); }
 .kbil-project.judged { background: none; border: 1px dashed var(--vp-c-divider); color: var(--vp-c-text-2); }
 .kbil-level { font-family: var(--vp-font-family-base); font-size: 0.75rem; opacity: 0.85; }
 .kbil-level.stale { font-style: italic; opacity: 0.6; }

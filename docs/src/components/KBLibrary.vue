@@ -1,8 +1,8 @@
 <!--
   A project's library, opened from its board: the papers, notebooks and codebases it works from, each
-  with why it matters and the tasks and findings that cite it. What an agent proposed waits at the top
-  for a person to keep it. What the judge rated related or central for the project is in it at once,
-  and papers show the judge's rating, the most relevant first; one taken out is not included again. Items are added as they are mentioned anywhere (`@arXiv:…`, `@doc-…`, a
+  with why it matters and the tasks and findings that cite it. What a person, an agent or the judge
+  (a paper it rated related or central for the project) puts in is in it at once; one a person takes
+  out is not put back by the judge. Papers show the judge's rating, the most relevant first. Items are added as they are mentioned anywhere (`@arXiv:…`, `@doc-…`, a
   notebook, `code-…`, a repository's address).
 -->
 <script setup lang="ts">
@@ -22,7 +22,7 @@ const props = defineProps<{ project: string; editable: boolean }>()
 const emit = defineEmits<{ close: []; open: [ref: string] }>()
 
 type Kind = 'paper' | 'notebook' | 'codebase'
-type Item = { id: number; kind: Kind; target: string; label: string; why: string; status: string;
+type Item = { id: number; kind: Kind; target: string; label: string; why: string;
               added_by: string; by_agent: boolean; added_at: string; tasks: string[]; findings: string[]
               rating: { relevance: number; note: string; current: boolean } | null }
 const LEVEL = ['unrelated', 'peripheral', 'related', 'central']
@@ -36,8 +36,8 @@ const error = ref('')
 const sending = ref(false)
 const adding = ref<{ source: string; why: string } | null>(null)
 const filter = ref('')
-// What the tiles narrow the library to: a kind, the proposals, or everything.
-const only = ref<Kind | 'proposed' | ''>('')
+// What the tiles narrow the library to: a kind, what agents and the judge put in, or everything.
+const only = ref<Kind | 'agents' | ''>('')
 
 async function load() {
   try { items.value = await getJSON(`/api/projects/${props.project}/library`); error.value = '' }
@@ -64,8 +64,8 @@ const KINDS: { kind: Kind; title: string; one: string }[] = [
   { kind: 'notebook', title: 'Notebooks', one: 'notebook' },
   { kind: 'codebase', title: 'Codebases', one: 'codebase' }]
 const all = computed(() => items.value ?? [])
-const count = (k: Kind) => all.value.filter(x => x.kind === k && x.status !== 'proposed').length
-const proposedCount = computed(() => all.value.filter(x => x.status === 'proposed').length)
+const count = (k: Kind) => all.value.filter(x => x.kind === k).length
+const agentsCount = computed(() => all.value.filter(x => x.by_agent).length)
 const cited = computed(() => all.value.filter(x => x.tasks.length || x.findings.length).length)
 const pick = (k: typeof only.value) => { only.value = only.value === k ? '' : k }
 
@@ -74,12 +74,11 @@ const matches = (x: Item) => {
   const q = filter.value.trim().toLowerCase()
   return !q || [x.label, x.target, x.why, x.added_by, ...x.tasks, ...x.findings].some(s => s.toLowerCase().includes(q))
 }
-const proposed = computed(() => only.value && only.value !== 'proposed' ? [] : all.value.filter(x => x.status === 'proposed' && matches(x)))
-const groups = computed(() => only.value === 'proposed' ? [] :
-  KINDS.filter(k => !only.value || k.kind === only.value)
-       .map(k => ({ ...k, items: byRating(all.value.filter(x => x.kind === k.kind && x.status !== 'proposed' && matches(x))) }))
+const groups = computed(() =>
+  KINDS.filter(k => !only.value || only.value === 'agents' || k.kind === only.value)
+       .map(k => ({ ...k, items: byRating(all.value.filter(x => x.kind === k.kind && (only.value !== 'agents' || x.by_agent) && matches(x))) }))
        .filter(g => g.items.length))
-const empty = computed(() => !proposed.value.length && !groups.value.length)
+const empty = computed(() => !groups.value.length)
 </script>
 
 <template>
@@ -114,9 +113,9 @@ const empty = computed(() => !proposed.value.length && !groups.value.length)
             <span class="kbl-tile-icon"><KBIcon :name="k.kind" :size="18" /></span>
             <b>{{ count(k.kind) }}</b><span>{{ count(k.kind) === 1 ? k.one : k.title.toLowerCase() }}</span>
           </button>
-          <button class="kbl-tile proposed" :class="{ on: only === 'proposed', none: !proposedCount }" @click="pick('proposed')">
+          <button class="kbl-tile agents" :class="{ on: only === 'agents', none: !agentsCount }" @click="pick('agents')">
             <span class="kbl-tile-icon"><KBIcon name="check" :size="18" /></span>
-            <b>{{ proposedCount }}</b><span>to keep or remove</span>
+            <b>{{ agentsCount }}</b><span>put in by agents or the judge</span>
           </button>
           <div class="kbl-tile plain">
             <span class="kbl-tile-icon"><KBIcon name="finding" :size="18" /></span>
@@ -133,30 +132,6 @@ const empty = computed(() => !proposed.value.length && !groups.value.length)
           <KBIcon name="library" :size="34" />
           <p>{{ all.length ? 'Nothing matches.' : 'Nothing in the library yet.' }}</p>
         </div>
-
-        <section v-if="proposed.length" class="kbl-proposed">
-          <h3><KBIcon name="check" :size="15" /> Proposed by agents <span>{{ proposed.length }}</span></h3>
-          <div class="kbl-grid">
-            <article v-for="x in proposed" :key="x.kind + x.target" class="kbl-card" :class="x.kind">
-              <div class="kbl-card-head">
-                <span class="kbl-card-icon"><KBIcon :name="x.kind" :size="16" /></span>
-                <div class="kbl-card-title">
-                  <a v-if="href(x.kind, x.target)" :href="href(x.kind, x.target)"><KBTitle :text="name(x)" /></a><span v-else><KBTitle :text="name(x)" /></span>
-                  <div class="kbl-id">{{ x.kind }} · {{ x.target }}</div>
-                </div>
-              </div>
-              <p v-if="x.why" class="kbl-why">{{ x.why }}</p>
-              <footer class="kbl-card-foot">
-                <span>{{ x.added_by }}<template v-if="x.added_at"> · {{ day(x.added_at) }}</template></span>
-                <span class="kbl-spacer"></span>
-                <template v-if="editable">
-                  <button class="kbl-keep" :disabled="sending" @click="send(`/${x.id}/keep`)">Keep</button>
-                  <button class="kbl-small" :disabled="sending" @click="send(`/${x.id}/delete`)">Remove</button>
-                </template>
-              </footer>
-            </article>
-          </div>
-        </section>
 
         <section v-for="g in groups" :key="g.kind" class="kbl-group" :class="g.kind">
           <h3><span class="kbl-group-icon"><KBIcon :name="g.kind" :size="15" /></span> {{ g.title }} <span class="kbl-count">{{ g.items.length }}</span></h3>
@@ -204,7 +179,7 @@ const empty = computed(() => !proposed.value.length && !groups.value.length)
 .paper { --accent: var(--paper); --accent-soft: var(--paper-soft); }
 .notebook { --accent: var(--notebook); --accent-soft: var(--notebook-soft); }
 .codebase { --accent: var(--codebase); --accent-soft: var(--codebase-soft); }
-.proposed { --accent: var(--vp-c-warning-1); --accent-soft: var(--vp-c-warning-soft); }
+.agents { --accent: var(--vp-c-warning-1); --accent-soft: var(--vp-c-warning-soft); }
 
 .kbl-head { display: flex; align-items: center; gap: 0.75rem; padding-bottom: 0.9rem; border-bottom: 1px solid var(--vp-c-divider); }
 .kbl-head h2 { margin: 0; border: none; padding: 0; font-size: 1.3rem; line-height: 1.3; }
@@ -243,11 +218,9 @@ const empty = computed(() => !proposed.value.length && !groups.value.length)
 .kbl-empty p { margin: 0; color: var(--vp-c-text-1); }
 .kbl-empty p.kbl-dim { color: var(--vp-c-text-2); }
 
-.kbl-proposed { margin-top: 1.1rem; padding: 0.2rem 0.9rem 0.9rem; border-radius: 12px; background: var(--vp-c-warning-soft); }
-.kbl-proposed h3, .kbl-group h3 { display: flex; align-items: center; gap: 0.4rem; margin: 0.8rem 0 0.6rem; border: none; padding: 0;
+.kbl-group h3 { display: flex; align-items: center; gap: 0.4rem; margin: 0.8rem 0 0.6rem; border: none; padding: 0;
   font-size: 0.78rem; letter-spacing: 0.06em; text-transform: uppercase; }
-.kbl-proposed h3 { color: var(--vp-c-warning-1); }
-.kbl-proposed h3 span, .kbl-count { padding: 0 0.45rem; border-radius: 999px; background: var(--accent-soft, var(--vp-c-default-soft));
+.kbl-count { padding: 0 0.45rem; border-radius: 999px; background: var(--accent-soft, var(--vp-c-default-soft));
   color: var(--accent, var(--vp-c-text-2)); font-size: 0.72rem; letter-spacing: 0; }
 .kbl-group { margin-top: 1.4rem; }
 .kbl-group h3 { color: var(--vp-c-text-1); padding-bottom: 0.45rem; border-bottom: 2px solid var(--accent-soft); }
@@ -256,7 +229,6 @@ const empty = computed(() => !proposed.value.length && !groups.value.length)
 .kbl-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(19rem, 1fr)); gap: 0.7rem; }
 .kbl-card { display: flex; flex-direction: column; gap: 0.35rem; padding: 0.7rem 0.85rem 0.6rem; border-radius: 10px; background: var(--vp-c-bg-soft);
   border: 1px solid var(--vp-c-divider); border-left: 3px solid var(--accent); transition: box-shadow 0.15s; }
-.kbl-proposed .kbl-card { background: var(--vp-c-bg); }
 .kbl-card:hover { box-shadow: var(--vp-shadow-2); }
 .kbl-card-head { display: flex; align-items: flex-start; gap: 0.55rem; }
 .kbl-card-icon { flex: none; display: grid; place-items: center; width: 1.7rem; height: 1.7rem; border-radius: 7px; background: var(--accent-soft); color: var(--accent); }
@@ -282,8 +254,6 @@ const empty = computed(() => !proposed.value.length && !groups.value.length)
 
 .kbl-button { display: inline-flex; align-items: center; gap: 0.3rem; padding: 0.35rem 0.9rem; font-size: 0.85rem; }
 .kbl-button:disabled { opacity: 0.6; cursor: default; }
-.kbl-keep { padding: 0.15rem 0.75rem; border-radius: 6px; border: none; background: var(--vp-c-warning-1); color: var(--vp-c-white); font-weight: 600;
-  cursor: pointer; font-size: 0.78rem; }
 .kbl-small { padding: 0.15rem 0.65rem; border-radius: 6px; border: 1px solid var(--vp-c-divider); background: none; color: var(--vp-c-text-2);
   cursor: pointer; font: inherit; font-size: 0.78rem; }
 .kbl-x { flex: none; border: none; background: none; color: var(--vp-c-text-3); cursor: pointer; padding: 0.1rem; opacity: 0; transition: opacity 0.15s; }

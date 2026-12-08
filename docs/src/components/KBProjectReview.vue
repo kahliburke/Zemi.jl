@@ -24,7 +24,7 @@ type History = { milestones: { name: string; description: string; closed_at: str
 const review = ref<Review | null>(null)
 const history = ref<History | null>(null)
 // What the project works from, counted here; the library itself opens from the board (KBLibrary).
-const library = ref<{ kind: 'paper' | 'notebook' | 'codebase'; status: string }[] | null>(null)
+const library = ref<{ kind: 'paper' | 'notebook' | 'codebase' }[] | null>(null)
 const LIBRARY_KINDS = [{ kind: 'paper', title: 'papers' }, { kind: 'notebook', title: 'notebooks' }, { kind: 'codebase', title: 'codebases' }] as const
 const error = ref('')
 const opened = ref<Set<string>>(new Set())
@@ -285,9 +285,7 @@ const hours = (v: number | null | undefined) => v == null ? '—' : v < 48 ? `${
           <h3>Library</h3>
           <button class="kbr-library-open" @click="emit('library')">
             <span v-for="k in LIBRARY_KINDS" :key="k.kind" class="kbr-library-kind"><KBIcon :name="k.kind" :size="15" />
-              <b>{{ library.filter(x => x.kind === k.kind && x.status === 'kept').length }}</b> {{ k.title }}</span>
-            <span v-if="library.some(x => x.status === 'proposed')" class="kbr-library-proposed">
-              {{ library.filter(x => x.status === 'proposed').length }} proposed</span>
+              <b>{{ library.filter(x => x.kind === k.kind).length }}</b> {{ k.title }}</span>
             <span class="kbr-spacer"></span><span class="kb-dim kbr-dim">Open the library →</span>
           </button>
         </div>
@@ -338,7 +336,6 @@ const hours = (v: number | null | undefined) => v == null ? '—' : v < 48 ? `${
 .kbr-library-open:hover { border-color: var(--vp-c-brand-1); }
 .kbr-library-kind { display: inline-flex; align-items: center; gap: 0.35rem; color: var(--vp-c-text-2); }
 .kbr-library-kind b { color: var(--vp-c-text-1); }
-.kbr-library-proposed { padding: 0 0.5rem; border-radius: 999px; background: var(--vp-c-warning-soft); color: var(--vp-c-warning-1); font-size: 0.8rem; }
 .kbr-stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(9rem, 1fr)); gap: 0.6rem; margin: 0.9rem 0; }
 .kbr-stats > div { display: flex; flex-direction: column; padding: 0.6rem 0.8rem; border-radius: 10px; background: var(--vp-c-bg-soft); }
 .kbr-stats b { font-size: 1.5rem; font-weight: 650; line-height: 1.2; }

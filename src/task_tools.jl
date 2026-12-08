@@ -684,14 +684,14 @@ tool!("library", library_tool; need = "tasks.view")
 """
     library_add(project::String, source::String; why::String="") -> String
 
-Propose `source` for project `project`'s library, with `why` it matters to the project: a paper
+Put `source` in project `project`'s library, with `why` it matters to the project: a paper
 (`@arXiv:2401.00001`, `@doc-…`), a notebook (`@[label](notebook:path)`) or a codebase (`code-…`,
-or its repository's address). A person keeps it or takes it out.
+or its repository's address). It is in the library at once; a person takes out what does not belong.
 """
 library_add_tool(project::String, source::String; why::String = "")::String = refusing() do
     tool_needs(project, CONTRIBUTE)
     id = library_add!(kb(), project, source; why, by = tool_actor(), caller = tool_caller())
-    "Proposed item $id for $(uppercase(strip(project)))'s library."
+    "Put item $id in $(uppercase(strip(project)))'s library."
 end
 tool!("library_add", library_add_tool; need = "tasks.edit")
 
@@ -885,7 +885,7 @@ function project_context(key::AbstractString)
         end
         println(io)
     end
-    kept = filter(x -> x.status == "kept", library(kb(), k; caller = tool_caller()))
+    kept = library(kb(), k; caller = tool_caller())
     if any(x -> x.id > 0, kept)                       # more than the project's own codebases
         tally = Dict{String,Int}()
         foreach(x -> tally[library_noun(x)] = get(tally, library_noun(x), 0) + 1, kept)
