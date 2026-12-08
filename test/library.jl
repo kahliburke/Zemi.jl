@@ -502,6 +502,7 @@ end
     @test [h.doc_id for h in K.search(kb, "2609.00002 2609.00001"; only = Set(["2609.00001"]))] == ["2609.00001"]
     K.library_remove!(kb, "ED", b; by = me)
     @test K.library_papers(kb, "ED") == Set(["2609.00001"])
+    settle_jobs()                               # the codebase linked is being read
     close(kb)
 end
 

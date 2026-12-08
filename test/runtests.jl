@@ -35,6 +35,9 @@ line(spans...) = TextLine(collect(spans))
 block(page, lines...) = RawBlock(page, collect(lines))
 
 temp_config(; kw...) = Config(; data_dir = mktempdir(), collection_prefix = "zemi_test", kw...)
+# The jobs a test started, ended before it closes the knowledge base they write to.
+settle_jobs(; seconds = 120) =
+    timedwait(() -> all(j -> j.status != :running, lock(() -> collect(values(K.JOBS)), K.JOBS_LOCK)), seconds)
 
 # The suite's testsets: all of them, or with names given as arguments (`run_tests(pattern = "dataset")`
 # passes its pattern so) those whose names contain one, and those of an area (a file, as `task_notes`)
