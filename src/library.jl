@@ -36,7 +36,7 @@ end
 Put `source` (see [`library_source`](@ref), for `caller`) in project `key`'s library, with `why` it
 matters to the project, returning the item's id. An agent's item is proposed until a person keeps
 it; adding an item already there gives it the new `why`, and a person adding an agent's proposal
-keeps it.
+keeps it. A person adding what was declined for the project clears that (see [`library_remove!`](@ref)).
 """
 function library_add!(kb::KB, key::AbstractString, source::AbstractString; why::AbstractString = "", by::Actor,
                       caller::Caller = local_caller(kb))
@@ -52,6 +52,7 @@ function library_add!(kb::KB, key::AbstractString, source::AbstractString; why::
         isempty(strip(why)) || execute!(kb, "UPDATE library SET why = ? WHERE id = ?", (strip(why), id))
         by.agent || execute!(kb, "UPDATE library SET status = 'kept' WHERE id = ?", (id,))
     end
+    by.agent || execute!(kb, "DELETE FROM library_declined WHERE project_id = ? AND kind = ? AND target = ?", (pid, src.kind, src.target))
     tasks_changed!()
     return id
 end
@@ -71,11 +72,19 @@ function library_keep!(kb::KB, key::AbstractString, id::Integer; by::Actor)
     tasks_changed!()
 end
 
-"Take item `id` out of project `key`'s library. An agent takes out only what an agent proposed."
+"""
+Take item `id` out of project `key`'s library. An agent takes out only what an agent proposed. What a
+person takes out is declined for the project: the judge does not include it again (see
+[`include_in_library!`](@ref)) until a person adds it.
+"""
 function library_remove!(kb::KB, key::AbstractString, id::Integer; by::Actor)
     item = library_item(kb, key, id)
     by.agent && !(item.status == "proposed" && item.by_agent == 1) && error("An agent takes out only what an agent proposed")
-    execute!(kb, "DELETE FROM library WHERE id = ?", (id,))
+    transaction(kb) do
+        by.agent || execute!(kb, """INSERT OR REPLACE INTO library_declined (project_id, kind, target, declined_by, declined_at)
+                                    SELECT project_id, kind, target, ?, ? FROM library WHERE id = ?""", (by.name, now_iso(), id))
+        execute!(kb, "DELETE FROM library WHERE id = ?", (id,))
+    end
     tasks_changed!()
 end
 

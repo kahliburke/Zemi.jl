@@ -507,6 +507,53 @@ end
     close(kb)
 end
 
+@zset "a project's research" begin
+    kb = open_kb(temp_config(layers = Layer[]))
+    me, bot = K.person("Bea"), K.agent("Claude for Bea")
+    K.create_project!(kb, "Bleaching"; key = "BL", description = "Why corals bleach under heat stress, and which recover.", by = me)
+    add_papers!(kb, ["2609.00001", "2609.00002"])
+    # A person's focus area is kept; an agent's is proposed, and the agent changes only its own.
+    heat = K.set_project_focus_area!(kb, "BL", "Thermal tolerance", "How much heat a coral and its symbionts bear."; by = me)
+    gut = K.set_project_focus_area!(kb, "BL", "Symbiont shuffling", "Corals taking up hardier symbionts."; by = bot)
+    @test [(a.name, a.status) for a in K.project_focus_areas(kb, "BL")] == [("Thermal tolerance", "kept"), ("Symbiont shuffling", "proposed")]
+    @test_throws "only the focus areas an agent proposed" K.set_project_focus_area!(kb, "BL", "Heat", ""; id = heat, by = bot)
+    @test_throws "already" K.set_project_focus_area!(kb, "BL", "Thermal tolerance", ""; by = me)
+    @test_throws "Only a person" K.keep_project_focus_area!(kb, "BL", gut; by = bot)
+    # The brief judges papers against the kept areas only, with the active milestone as the present goal.
+    brief = K.project_brief(kb, "BL")
+    @test occursin("The project Bleaching (BL).", brief) && occursin("What it is about: Why corals bleach", brief)
+    @test occursin("- Thermal tolerance: How much heat", brief) && !occursin("Symbiont", brief)
+    basis = K.project_basis(kb, "BL")
+    K.keep_project_focus_area!(kb, "BL", gut; by = me)
+    m = K.create_milestone!(kb, "BL", "Survey 2027"; description = "Resurvey the bleached transects.")
+    K.set_active_milestone!(kb, "BL", m)
+    brief = K.project_brief(kb, "BL")
+    @test occursin("- Symbiont shuffling", brief) && occursin("Its present goal: Survey 2027: Resurvey", brief)
+    @test K.project_basis(kb, "BL") != basis
+    @test occursin("## What BL researches\n\n- Thermal tolerance", (K._KB[] = kb; K.project_context("BL")))
+    K.remove_project_focus_area!(kb, "BL", gut; by = me)
+    @test [a.name for a in K.project_focus_areas(kb, "BL")] == ["Thermal tolerance"]
+    # The judge includes a paper outright; one a person takes out is declined, and not included again
+    # until a person adds it.
+    i = K.include_in_library!(kb, "BL", "2609.00001"; why = "Measures bleaching thresholds.")
+    x = only(K.library(kb, "BL"))
+    @test (x.status, x.added_by, x.by_agent, x.why) == ("kept", K.LIBRARY_JUDGE, true, "Measures bleaching thresholds.")
+    @test K.include_in_library!(kb, "BL", "2609.00001"; why = "Again.") === nothing
+    @test_throws "only what an agent proposed" K.library_remove!(kb, "BL", i; by = bot)
+    K.library_remove!(kb, "BL", i; by = me)
+    @test isempty(K.library(kb, "BL")) && K.include_in_library!(kb, "BL", "2609.00001"; why = "Again.") === nothing
+    declined() = [String(r.target) for r in K.query(kb, "SELECT target FROM library_declined")]
+    @test declined() == ["2609.00001"]
+    K.library_add!(kb, "BL", "2609.00001"; by = me)
+    @test isempty(declined())
+    K.library_remove!(kb, "BL", only(K.library(kb, "BL")).id; by = me)
+    # What an agent proposed and takes back itself is not declined.
+    b = K.library_add!(kb, "BL", "2609.00002"; by = bot)
+    K.library_remove!(kb, "BL", b; by = bot)
+    @test K.include_in_library!(kb, "BL", "2609.00002"; why = "Recovery rates.") !== nothing
+    close(kb)
+end
+
 @zset "zotero" begin
     # A stand-in for Zotero's API: a group's items, each with the library version it was last changed in.
     item(key, version, type, title; doi = "", url = "", parent = "", note = "", creators = []) =

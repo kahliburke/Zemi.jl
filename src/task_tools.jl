@@ -696,6 +696,31 @@ end
 tool!("library_add", library_add_tool; need = "tasks.edit")
 
 """
+    project_focus(project::String; name::String="", description::String="", area::Int=0, remove::Bool=false) -> String
+
+Project `project`'s focus areas: the topics it researches, which papers are judged against for it.
+With `name` and a one-sentence `description`, propose one (or with `area`, change one you proposed);
+with `area` and `remove=true`, take back one you proposed. A person keeps it or takes it out. With
+nothing else given, lists them.
+"""
+project_focus_tool(project::String; name::String = "", description::String = "", area::Int = 0, remove::Bool = false)::String =
+    refusing() do
+        k = uppercase(strip(project))
+        if isempty(strip(name)) && !remove
+            tool_needs(project, VIEW)
+            return format_project_focus(kb(), k)
+        end
+        tool_needs(project, CONTRIBUTE)
+        if remove
+            remove_project_focus_area!(kb(), k, area; by = tool_actor())
+            return "Took focus area $area back from $k."
+        end
+        id = set_project_focus_area!(kb(), k, name, description; id = area == 0 ? nothing : area, by = tool_actor())
+        "Proposed focus area $id for $k: a person keeps it or takes it out."
+    end
+tool!("project_focus", project_focus_tool; need = "tasks.edit")
+
+"""
     milestones(project::String) -> String
 
 Project `project`'s milestones: each a goal with an optional date, and how many of its tasks are
@@ -834,7 +859,7 @@ end
     project_context(key) -> String
 
 What `next_task` gives agents about project `key` before the work: the context its people set for
-it, what the project has found (its accepted findings, the latest `FINDINGS_IN_CONTEXT`, and those
+it, the focus areas it keeps, what the project has found (its accepted findings, the latest `FINDINGS_IN_CONTEXT`, and those
 contested, with why), and what it works from: its kept library, counted by kind, with the items
 people said why they matter (a library brought in whole from a reference manager is a count).
 """
@@ -844,7 +869,10 @@ function project_context(key::AbstractString)
     d = isempty(p) ? "" : only(p).description
     io = IOBuffer()
     isempty(d) || print(io, "## Project $k: context from its people\n\n$(plain_at_references(d))\n\n")
-    accepted = findings(kb(); project = k, status = "accepted")
+    areas = isempty(p) ? [] : project_focus_areas(kb(), k; proposed = false)
+    isempty(areas) || print(io, "## What $k researches\n\n",
+                            join(("- $(a.name)$(isempty(a.description) ? "" : ": " * a.description)" for a in areas), "\n"), "\n\n")
+    accepted =findings(kb(); project = k, status = "accepted")
     contested = findings(kb(); project = k, status = "contested")
     if !isempty(accepted) || !isempty(contested)
         println(io, "## What $k has found (read one with `finding`)\n")

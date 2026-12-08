@@ -97,7 +97,7 @@ route!("GET", "/api/projects/:key"; need = "tasks.view", project = VIEW) do c
     i === nothing && not_found("No project $key")
     p = projects(kb)[i]
     Dict("project" => Dict(pairs(p)), "statuses" => STATUS_JSON, "codebases" => Any[codebase_json(kb, x) for x in project_codebases(kb, key)],
-         "orgs" => orgs_json(project_orgs(kb, key)),
+         "orgs" => orgs_json(project_orgs(kb, key)), "focus_areas" => focus_areas_json(kb, key),
          "access" => access_name(project_access(kb, c.caller, key)), "manages_members" => manages_members(kb, c.caller, key),
          "agents" => Dict(pairs(agents_at_work(kb, key))),
          "files" => project_files(kb, key),
@@ -131,6 +131,23 @@ route!("POST", "/api/projects/:key"; need = "tasks.edit", project = MAINTAIN) do
     d = json_body(c)
     update_project!(c.kb, c[:key]; name = opt(d, "name"), description = opt(d, "description"), by = person_of(c))
     Dict("project" => Dict(pairs(only(p for p in projects(c.kb) if p.key == uppercase(c[:key])))))
+end
+
+# A project's focus areas (see project_research.jl): with `id`, that one is kept (`keep`), taken out
+# (`remove`) or changed; without, one is added. Answers with the areas as they are then.
+route!("POST", "/api/projects/:key/focus-areas"; need = "tasks.edit", project = MAINTAIN) do c
+    d, key, by = json_body(c), c[:key], person_of(c)
+    id = get(d, "id", nothing)
+    if id === nothing
+        set_project_focus_area!(c.kb, key, String(get(d, "name", "")), String(get(d, "description", "")); by)
+    elseif get(d, "remove", false) === true
+        remove_project_focus_area!(c.kb, key, Int(id); by)
+    elseif get(d, "keep", false) === true
+        keep_project_focus_area!(c.kb, key, Int(id); by)
+    else
+        set_project_focus_area!(c.kb, key, String(get(d, "name", "")), String(get(d, "description", "")); id = Int(id), by)
+    end
+    Dict("focus_areas" => focus_areas_json(c.kb, key))
 end
 
 orgs_json(orgs) = Any[merge(Dict(pairs(o)), Dict(:repositories => Any[Dict(pairs(r)) for r in o.repositories])) for o in orgs]

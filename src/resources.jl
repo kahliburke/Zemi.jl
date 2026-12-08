@@ -254,6 +254,11 @@ function move_document!(kb::KB, id::AbstractString, to::AbstractString)
         execute!(kb, """DELETE FROM library WHERE kind = 'paper' AND target = ?
                         AND project_id IN (SELECT project_id FROM library WHERE kind = 'paper' AND target = ?)""", (id, to))
         execute!(kb, "UPDATE library SET target = ? WHERE kind = 'paper' AND target = ?", (to, id))
+        # A project that declined either declines the paper; the paper's own ratings stand over the resource's.
+        execute!(kb, "UPDATE OR IGNORE library_declined SET target = ? WHERE kind = 'paper' AND target = ?", (to, id))
+        execute!(kb, "DELETE FROM library_declined WHERE kind = 'paper' AND target = ?", (id,))
+        execute!(kb, "UPDATE OR IGNORE project_relevance SET doc_id = ? WHERE doc_id = ?", (to, id))
+        execute!(kb, "DELETE FROM project_relevance WHERE doc_id = ?", (id,))
         execute!(kb, """DELETE FROM task_links WHERE kind = 'paper' AND target = ?
                         AND task_id IN (SELECT task_id FROM task_links WHERE kind = 'paper' AND target = ?)""", (id, to))
         execute!(kb, "UPDATE task_links SET target = ? WHERE kind = 'paper' AND target = ?", (to, id))

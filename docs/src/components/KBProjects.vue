@@ -21,6 +21,7 @@ import KBRecordUpload from './KBRecordUpload.vue'
 import KBLibrary from './KBLibrary.vue'
 import KBProjectChat from './KBProjectChat.vue'
 import KBProjectCodebases, { type ProjectCodebase, type ProjectOrg } from './KBProjectCodebases.vue'
+import KBProjectFocus, { type FocusArea } from './KBProjectFocus.vue'
 import { sourceHref, onTaskRef, setCodebase, setPeople, plainRefs } from './kbRefs'
 import { findingHref, recordHref, kbPage, taskHref, projectNotebooksHref } from './kbLinks'
 import { loadMarkdown, escapeText, type Render } from './kbMarkdown'
@@ -55,7 +56,7 @@ type Action = { event: number; who: string; kind: string; ref: string; title: st
 const list = ref<Project[]>([])
 const statuses = ref<Status[]>([])
 const key = ref('')
-const board = ref<{ project: Project; milestones: Milestone[]; tasks: Task[]; codebases: ProjectCodebase[]; orgs: ProjectOrg[]; access: string;
+const board = ref<{ project: Project; milestones: Milestone[]; tasks: Task[]; codebases: ProjectCodebase[]; orgs: ProjectOrg[]; focus_areas?: FocusArea[]; access: string;
                     files?: { name: string; address: string }[]; manages_members: boolean; findings: number; records: { id: string; title: string; day: string }[];
                     agents: { tasks: { ref: string; agent: string; at: string; via: string }[]; waiting: { agent: string; since: string }[] };
                     people_did: Action[]; changed_by_others?: Record<string, { at: string; who: string }> } | null>(null)
@@ -1417,6 +1418,8 @@ function keepRecordsOpen(open: boolean) {
         <button v-else-if="manages" class="kb-link kbp-link" @click="editContext">+ Context</button>
         <KBProjectCodebases :project="board.project.key" :codebases="board.codebases ?? []" :orgs="board.orgs ?? []" :manages="manages"
                             @changed="loadBoard" />
+        <KBProjectFocus v-if="board.focus_areas?.length || manages" :project="board.project.key" :areas="board.focus_areas ?? []"
+                        :manages="manages" @changed="loadBoard" />
         <details v-if="board.records?.length || addsRecords" class="kbp-records" :open="recordsOpen"
                  @toggle="keepRecordsOpen(($event.target as HTMLDetailsElement).open)">
           <summary class="kbp-records-head">
