@@ -563,6 +563,7 @@ end
     @test !K.library_out_of_date(kb, "RC")
     K.library_add!(kb, "RC", "2609.00001"; by = bot)
     @test K.library_out_of_date(kb, "RC")
+    settle_jobs()                               # recording the paper added through the API
     close(kb)
 end
 
