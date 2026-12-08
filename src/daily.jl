@@ -36,10 +36,17 @@ function judge_batch!(kb::KB, n::Integer)
                         ORDER BY score DESC LIMIT ?""", (n,))
     isempty(rows) && return 0
     s = judge(kb.config)
-    prompt = group_brief(kb.config) * "\nNew papers:\n\n" * join(("[$(r.id)] $(r.title)\n$(r.abstract)\n\n" for r in rows)) * """
+    # The group's projects, each rated for too, so a paper central to one is taken in for it.
+    asked_projects = watch_projects(kb, [String(r.id) for r in rows])
+    shown = isempty(asked_projects) ? "" :
+        "The group's projects:\n\n" * join(("[$(p.key)] $(p.text)" for p in asked_projects), "\n")
+    for_projects = isempty(asked_projects) ? "" : """
+        Rate each paper for each of the group's projects above as well, in "projects": [{"key": "...",
+        "relevance": 0, "note": "..."}], one entry per project, with one sentence on how it bears on the project's work."""
+    prompt = group_brief(kb.config) * shown * "\nNew papers:\n\n" * join(("[$(r.id)] $(r.title)\n$(r.abstract)\n\n" for r in rows)) * """
         For each paper, judge how much it matters to the group's work: 0 unrelated, 1 peripheral, 2 related,
         3 central. Give one sentence a group member would find useful: what the paper does that bears on
-        their work, or why it does not. Reply as JSON: {"papers": [{"id": "...", "relevance": 0, "reason": "..."}]},
+        their work, or why it does not. $for_projects Reply as JSON: {"papers": [{"id": "...", "relevance": 0, "reason": "..."$(isempty(asked_projects) ? "" : ", \"projects\": [...]")}]},
         one entry per paper."""
     d = reply_json(ask(s, WATCH_JUDGE_SYSTEM, prompt), "The judge")
     judged = 0
@@ -53,6 +60,7 @@ function judge_batch!(kb::KB, n::Integer)
             id in asked || continue
             execute!(kb, "UPDATE watch SET relevance = ?, reason = ?, judged_by = ? WHERE doc_id = ?",
                      (clamp(rel, 0, 3), String(get(p, "reason", "")), s.name, id))
+            note_project_ratings!(kb, id, asked_projects, get(p, "projects", nothing); by = s.name)
             judged += 1
         end
     end

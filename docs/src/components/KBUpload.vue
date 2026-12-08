@@ -3,13 +3,14 @@
   their repositories' addresses or folders on the service's machine (in a shared service, a folder by
   someone who may change its configuration), several apart by commas. A GitHub organization named
   there is listed instead, its repositories to choose from below (KBCodeOrgs). Each goes through the whole pipeline (parse, summarize,
-  embed) as a job of the knowledge base API. With `codebases`, only a codebase, as on the Codebases
+  embed) as a job of the knowledge base API. What is added may go in the library of a project the reader
+  contributes to, as theirs. With `codebases`, only a codebase, as on the Codebases
   page; with `manage` too, a link to managing those there are.
 -->
 <script setup lang="ts">
 import KBNeedsService from './KBNeedsService.vue'
 import { ref, computed, onMounted } from 'vue'
-import { connect, post, followJobs, blockers, shared, can, RequestError } from './kbApi'
+import { connect, post, getJSON, followJobs, blockers, shared, can, RequestError } from './kbApi'
 import { kbPage } from './kbLinks'
 import KBJobs from './KBJobs.vue'
 import KBCodeOrgs from './KBCodeOrgs.vue'
@@ -34,7 +35,20 @@ const orgs = ref<InstanceType<typeof KBCodeOrgs> | null>(null)
 const listed = ref('')
 const ORG = /^(?:org:|(?:https?:\/\/)?(?:www\.)?github\.com\/)([A-Za-z0-9][A-Za-z0-9-]*)\/?$/i
 
-onMounted(() => { connect(); followJobs() })
+// A project whose library what is added goes in, with why it matters there: those the reader contributes to.
+const projects = ref<{ key: string; name: string }[]>([])
+const project = ref('')
+const why = ref('')
+const into = () => project.value ? { project: project.value, why: why.value } : {}
+
+onMounted(async () => {
+  await connect(); followJobs()
+  if (!can('tasks.edit')) return
+  try {
+    projects.value = (await getJSON('/api/projects')).projects
+      .filter((p: { access: string }) => ['contributor', 'maintainer'].includes(p.access))
+  } catch { /* the form stands without it */ }
+})
 
 function take(list: FileList | null) {
   const pdfs = Array.from(list ?? []).filter(f => f.type === 'application/pdf' || f.name.toLowerCase().endsWith('.pdf'))
@@ -55,12 +69,13 @@ async function add(anyway = false) {
       const params = new URLSearchParams({ name: f.name })
       if (titled) params.set('title', titled)
       if (anyway) params.set('anyway', 'true')
+      if (project.value) { params.set('project', project.value); params.set('why', why.value) }
       const r = await post(`/api/documents?${params}`, f, 'application/pdf')
       added.push(...r.ids); already.push(...(r.already ?? [])); followJobs(r.job)
       files.value = files.value.slice(1)
     }
     if (arxiv.value.trim()) {
-      const r = await post('/api/documents', JSON.stringify({ arxiv: arxiv.value, anyway }))
+      const r = await post('/api/documents', JSON.stringify({ arxiv: arxiv.value, anyway, ...into() }))
       added.push(...r.ids); already.push(...(r.already ?? [])); followJobs(r.job)
       arxiv.value = ''
     }
@@ -75,7 +90,7 @@ async function add(anyway = false) {
     }
     const codebases = named.filter(n => !ORG.test(n))
     if (codebases.length) {
-      const r = await post('/api/documents', JSON.stringify({ codebase: codebases.join(','), anyway }))
+      const r = await post('/api/documents', JSON.stringify({ codebase: codebases.join(','), anyway, ...into() }))
       added.push(...r.ids); already.push(...(r.already ?? [])); followJobs(r.job)
     }
     codebase.value = ''
@@ -109,6 +124,14 @@ async function add(anyway = false) {
                :placeholder="(shared && !can('config.edit') ? 'Codebases: their repositories (https://github.com/owner/repo)' :
                               'Codebases: their repositories (https://github.com/owner/repo) or folders here') +
                              ', apart by commas, or an organization to choose from (github.com/owner)'" />
+        <div v-if="projects.length" class="kbu-project">
+          <select v-model="project" class="kb-field kbu-select" aria-label="A project's library to add it to">
+            <option value="">In no project's library</option>
+            <option v-for="p in projects" :key="p.key" :value="p.key">In {{ p.key }}'s library · {{ p.name }}</option>
+          </select>
+          <input v-if="project" v-model="why" class="kb-field kbu-why" :placeholder="`Why it matters to ${project} (optional)`"
+                 aria-label="Why it matters to the project" />
+        </div>
         <div class="kbu-actions">
           <button type="button" class="kb-primary kbu-button" :disabled="busy || (!files.length && !arxiv.trim() && !codebase.trim())" @click="add()">
             {{ busy ? 'Adding…' : 'Add' }}</button>
@@ -134,6 +157,9 @@ async function add(anyway = false) {
 .kbu-drop.over { border-color: var(--vp-c-brand-1); background: var(--vp-c-brand-soft); }
 .kbu-drop input { display: none; }
 .kbu-input { display: block; width: 100%; box-sizing: border-box; margin-top: 0.6rem; padding: 0.5rem 0.7rem; border-radius: 8px; }
+.kbu-project { display: flex; flex-wrap: wrap; gap: 0.5rem; margin-top: 0.6rem; }
+.kbu-select, .kbu-why { padding: 0.45rem 0.7rem; border-radius: 8px; font: inherit; font-size: 0.9rem; }
+.kbu-why { flex: 1; min-width: 14rem; }
 .kbu-actions { display: flex; align-items: center; gap: 1rem; margin-top: 0.6rem; }
 .kbu-button:disabled { opacity: 0.5; cursor: default; }
 .kbu-dim { font-size: 0.9rem; }

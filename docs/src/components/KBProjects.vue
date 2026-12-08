@@ -56,7 +56,8 @@ type Action = { event: number; who: string; kind: string; ref: string; title: st
 const list = ref<Project[]>([])
 const statuses = ref<Status[]>([])
 const key = ref('')
-const board = ref<{ project: Project; milestones: Milestone[]; tasks: Task[]; codebases: ProjectCodebase[]; orgs: ProjectOrg[]; focus_areas?: FocusArea[]; access: string;
+const board = ref<{ project: Project; milestones: Milestone[]; tasks: Task[]; codebases: ProjectCodebase[]; orgs: ProjectOrg[]; focus_areas?: FocusArea[];
+                    watch?: { id: string; title: string; relevance: number; note: string; taken: string }[]; access: string;
                     files?: { name: string; address: string }[]; manages_members: boolean; findings: number; records: { id: string; title: string; day: string }[];
                     agents: { tasks: { ref: string; agent: string; at: string; via: string }[]; waiting: { agent: string; since: string }[] };
                     people_did: Action[]; changed_by_others?: Record<string, { at: string; who: string }> } | null>(null)
@@ -1438,6 +1439,19 @@ function keepRecordsOpen(open: boolean) {
              :href="`${kbPage('records')}?project=${encodeURIComponent(key)}`">{{ board.records.length - 5 }} more</a>
         </details>
         <KBRecordUpload v-if="addingRecords && addsRecords" :project="key" @uploaded="loadBoard" />
+        <details v-if="board.watch?.length" class="kbp-records">
+          <summary class="kbp-records-head">
+            <span class="kbp-waiting-label">New on arXiv</span>
+            <span class="kb-dim kbp-dim">{{ board.watch.length }} the judge found for {{ board.project.key }}</span>
+          </summary>
+          <ul class="kbp-records-list">
+            <li v-for="w in board.watch" :key="w.id" :title="w.note">
+              <span class="kb-dim kbp-dim">{{ w.relevance === 3 ? 'central' : 'related' }}</span>
+              <a :href="`https://arxiv.org/abs/${w.id}`" target="_blank" rel="noopener">{{ w.title }}</a>
+              <span v-if="w.taken" class="kb-dim kbp-dim">· {{ w.taken === 'read' ? 'read here' : 'recorded here' }}</span>
+            </li>
+          </ul>
+        </details>
         <KBMembers v-if="shared" :project="key" :manages="!!board.manages_members" />
       </div>
 

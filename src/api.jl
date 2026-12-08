@@ -187,10 +187,11 @@ end
 Add the papers `refs` name (see [`add_papers!`](@ref)) and read them, or with `read = false` record
 them (see [`start_record`](@ref)), as a job. A work named by DOI is looked up in the job, as that
 takes requests (see [`add_work!`](@ref)): `ids` are the documents added at once, and the job notes
-the DOIs' as it finds them. One dropped here is refused at once unless `anyway`, as by hand.
+the DOIs' as it finds them. One dropped here is refused at once unless `anyway`, as by hand. `then`
+is given the documents as they are known, before they are read: to put them in a project's library.
 """
 function start_adding(kb::KB, refs::Vector{String}; source::AbstractString = "added", by = nothing, anyway::Bool = false,
-                      read::Bool = true)
+                      read::Bool = true, then = ids -> nothing)
     dois = filter(s -> work_doi(s) !== nothing, refs)
     if !anyway && source in BY_HAND
         for s in dois
@@ -199,11 +200,13 @@ function start_adding(kb::KB, refs::Vector{String}; source::AbstractString = "ad
         end
     end
     ids = add_papers!(kb, setdiff(refs, dois); source, by, anyway)
+    then(ids)
     isempty(dois) && return (ids, read ? start_action(kb, "ingest", ids) : start_record(kb, ids))
     read && (blocked = cannot_run(kb, "ingest", String[]); isempty(blocked) || error("Can't ingest here: ", join(blocked, "; ")))
     job = start_job("add $(length(refs)) paper(s)"; ids, changes = changes_stamp(kb.config)) do job
         report!(job, "looking up $(length(dois)) DOI(s)")
         found = unique!([ids; add_papers!(kb, dois; source, by, anyway)])
+        then(setdiff(found, ids))
         foreach(id -> id in job.ids || push!(job.ids, id), found)
         read ? ingest!(kb, found; progress = m -> report!(job, m), cancelled = () -> cancelled(job)) : record_papers!(kb, found, job)
     end
@@ -433,7 +436,15 @@ route!("POST", "/api/documents"; need = "paper.add") do c
     # Documents are added to be read, so nothing is added where they cannot be.
     blocked = cannot_run(kb, "ingest", PAPER)
     isempty(blocked) || error("Can't read documents here: ", join(blocked, "; "))
-    if occursin("pdf", lowercase(HTTP.header(c.req, "Content-Type", "")))
+    pdf = occursin("pdf", lowercase(HTTP.header(c.req, "Content-Type", "")))
+    b = pdf ? Dict{String,Any}() : json_body(c)
+    # A project the papers go in the library of, as the caller's: they reach it as a contributor.
+    project = strip(String(pdf ? get(c.params, "project", "") : get(b, "project", "")))
+    why = strip(String(pdf ? get(c.params, "why", "") : get(b, "why", "")))
+    isempty(project) || project_access(kb, caller, project) >= CONTRIBUTE ||
+        not_permitted("Not permitted: adding to $(uppercase(project))'s library needs contributing to the project")
+    shelve(ids) = isempty(project) || foreach(id -> library_add!(kb, project, "@" * id; why, by = person_of(c), caller), ids)
+    if pdf
         path = tempname() * ".pdf"
         write(path, body_bytes(c))
         title = get(c.params, "title", "")
@@ -443,9 +454,9 @@ route!("POST", "/api/documents"; need = "paper.add") do c
         finally
             rm(path; force = true)
         end
+        shelve([id])
         return Dict("ids" => [id], "already" => already_read(kb, [id]), "job" => start_action(kb, "ingest", [id]).id)
     end
-    b = json_body(c)
     # A document dropped here is added only `anyway`, which restores it.
     anyway = get(b, "anyway", false) === true
     # Codebases, one or several apart by commas or lines: read together. An organization's are chosen
@@ -454,12 +465,13 @@ route!("POST", "/api/documents"; need = "paper.add") do c
     if !isempty(named)
         any(n -> named_org(n) !== nothing, named) && error("An organization is listed, to choose its repositories from, with /api/code-orgs")
         ids = [add_codebase_from!(kb, n; by = adder(get(b, "by", nothing), caller), anyway, caller) for n in named]
+        shelve(ids)
         job = start_codebases_reading(kb, ids)
         return Dict("ids" => ids, "already" => already_read(kb, ids), "job" => job === nothing ? nothing : job.id)
     end
     read = get(b, "read", true) !== false
     ids, job = start_adding(kb, split_list(String(get(b, "arxiv", ""))); source = String(get(b, "source", "added")),
-                            by = adder(get(b, "by", nothing), caller), anyway, read)
+                            by = adder(get(b, "by", nothing), caller), anyway, read, then = shelve)
     read || return Dict("ids" => ids, "job" => job.id)
     Dict("ids" => ids, "already" => already_read(kb, ids), "job" => job.id)
 end

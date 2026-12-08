@@ -196,11 +196,12 @@ end
 """
     take_watched!(kb; progress, cancelled, read_in_full, record) -> (; read, recorded)
 
-Take the judged watched papers into the knowledge base by their rating: those rated at least
-`watch_read_from` read in full (see [`ingest!`](@ref)) one by one, until `cancelled()` leaves the
+Take the judged watched papers into the knowledge base by their rating, the group's or, where it is
+higher, a project's (see [`watch_projects`](@ref)): those rated at least `watch_read_from` read in full (see [`ingest!`](@ref)) one by one, until `cancelled()` leaves the
 rest to the next watch, and those rated at least `watch_record_from` recorded (the arXiv record
 fetched, the title and abstract embedded, see [`embed_records!`](@ref)).
-Each arrives as "added from the arXiv watch", with its rating and the judge's sentence. Where papers
+Each arrives as "added from the arXiv watch", with the group's rating and the judge's sentence, and in
+the library of each project that rated it related or central (see [`include_rated!`](@ref)). Where papers
 cannot be read here they are recorded instead. Returns the ids taken each way. `read_in_full(ids, progress)`
 and `record(ids)` do the reading and recording (stand-ins in tests, which reach no arXiv).
 """
@@ -209,12 +210,16 @@ function take_watched!(kb::KB; progress = msg -> nothing, cancelled = () -> fals
                        record = ids -> (refresh_metadata!(kb, ids);
                                         isempty(cannot_run(kb, "embed", ids)) && embed_records!(kb, ids; progress, cancelled)))
     c = kb.config
-    rows = query(kb, """SELECT doc_id AS id, relevance, coalesce(reason, '') AS reason FROM watch
+    # Taken by the better of the group's rating and the best of the projects' (see `watch_projects`).
+    rows = query(kb, """SELECT doc_id AS id, relevance, coalesce(reason, '') AS reason,
+                               max(relevance, coalesce((SELECT max(r.relevance) FROM project_relevance r
+                                                        WHERE r.doc_id = watch.doc_id), 0)) AS taken_as
+                        FROM watch
                         WHERE relevance IS NOT NULL AND taken IS NULL AND doc_id NOT IN (SELECT doc_id FROM papers)
                           AND doc_id NOT IN (SELECT doc_id FROM dropped WHERE restored_at IS NULL)
-                        ORDER BY relevance DESC, score DESC""")
-    read = [String(r.id) for r in rows if r.relevance >= c.watch_read_from]
-    recorded = [String(r.id) for r in rows if c.watch_record_from <= r.relevance < c.watch_read_from]
+                        ORDER BY taken_as DESC, score DESC""")
+    read = [String(r.id) for r in rows if r.taken_as >= c.watch_read_from]
+    recorded = [String(r.id) for r in rows if c.watch_record_from <= r.taken_as < c.watch_read_from]
     if !isempty(read) && !isempty(cannot_run(kb, "ingest", read))
         recorded, read = [read; recorded], String[]
     end
@@ -228,6 +233,7 @@ function take_watched!(kb::KB; progress = msg -> nothing, cancelled = () -> fals
                 execute!(kb, "UPDATE watch SET taken = ?, taken_at = ? WHERE doc_id = ?", (how, at, id))
             end
         end
+        foreach(id -> include_rated!(kb, id), ids)
     end
     if !isempty(recorded)
         progress("recording $(length(recorded)) new paper(s)")

@@ -62,7 +62,8 @@ int_or_zero(x) = x isa Integer ? Int(x) : x isa AbstractString ? something(trypa
 
 finding_reply(c::APICall, ref) = finding_json(c.kb, ref, sees(c); unseen = hidden_documents(c.kb, c.caller))
 task_reply(c::APICall, ref) = task_json(task(c.kb, ref))
-library_reply(c::APICall) = Any[Dict(pairs(x)) for x in library(c.kb, c[:key]; c.caller)]
+library_reply(c::APICall) = Any[merge(Dict(pairs(x)), Dict(:rating => x.rating === nothing ? nothing : Dict(pairs(x.rating))))
+                                for x in library(c.kb, c[:key]; c.caller)]
 
 # ── Projects ──────────────────────────────────────────────────────────────────────────────────────
 # Seeing a project needs seeing it, changing its work contributing to it, and changing the project
@@ -70,11 +71,14 @@ library_reply(c::APICall) = Any[Dict(pairs(x)) for x in library(c.kb, c[:key]; c
 # whoever `manages_members` names, checked by those routes.
 
 # The projects the caller sees, with the board's columns. With `?kind=…&target=…`, each project's
-# item for that source in its library, or nothing.
+# item for that source in its library, or nothing, and for a paper the judge's rating of it for the project.
 route!("GET", "/api/projects"; need = "tasks.view") do c
     kb, params = c.kb, c.params
     holding = haskey(params, "target") ? library_holding(kb, get(params, "kind", "paper"), params["target"]) : nothing
-    item(p) = holding === nothing ? Dict() : Dict(:library => (x = get(holding, p.key, nothing); x === nothing ? nothing : Dict(pairs(x))))
+    rated = haskey(params, "target") && get(params, "kind", "paper") == "paper" ? project_ratings(kb, params["target"]) : Dict()
+    item(p) = holding === nothing ? Dict() :
+        Dict(:library => (x = get(holding, p.key, nothing); x === nothing ? nothing : Dict(pairs(x))),
+             :rating => (r = get(rated, p.key, nothing); r === nothing ? nothing : Dict(pairs(r))))
     Dict("projects" => Any[merge(Dict(pairs(p)), Dict(:access => access_name(project_access(kb, c.caller, p.key))), item(p))
                            for p in projects(kb) if project_access(kb, c.caller, p.key) >= VIEW],
          "statuses" => STATUS_JSON)
@@ -83,9 +87,11 @@ end
 route!("POST", "/api/projects"; need = "tasks.edit") do c
     can(c.caller, "projects.create") || not_permitted("Not permitted: creating projects needs projects.create")
     d = json_body(c)
-    Dict("key" => create_project!(c.kb, get(d, "name", ""); key = get(d, "key", ""), description = get(d, "description", ""),
-                                  codebase = get(d, "codebase", ""), owner = c.caller.user_id,
-                                  add_codebase = can(c.caller, "paper.add"), by = person_of(c), c.caller))
+    key = create_project!(c.kb, get(d, "name", ""); key = get(d, "key", ""), description = get(d, "description", ""),
+                          codebase = get(d, "codebase", ""), owner = c.caller.user_id,
+                          add_codebase = can(c.caller, "paper.add"), by = person_of(c), c.caller)
+    isempty(strip(get(d, "description", ""))) || start_judging_project(c.kb, key)    # papers found for what it is about
+    Dict("key" => key)
 end
 
 # A project's board: its tasks, milestones, codebases and organizations, the records linked to it that the caller sees,
@@ -98,6 +104,7 @@ route!("GET", "/api/projects/:key"; need = "tasks.view", project = VIEW) do c
     p = projects(kb)[i]
     Dict("project" => Dict(pairs(p)), "statuses" => STATUS_JSON, "codebases" => Any[codebase_json(kb, x) for x in project_codebases(kb, key)],
          "orgs" => orgs_json(project_orgs(kb, key)), "focus_areas" => focus_areas_json(kb, key),
+         "watch" => Any[Dict(pairs(w)) for w in project_watch(kb, key)],
          "access" => access_name(project_access(kb, c.caller, key)), "manages_members" => manages_members(kb, c.caller, key),
          "agents" => Dict(pairs(agents_at_work(kb, key))),
          "files" => project_files(kb, key),
@@ -130,6 +137,8 @@ end
 route!("POST", "/api/projects/:key"; need = "tasks.edit", project = MAINTAIN) do c
     d = json_body(c)
     update_project!(c.kb, c[:key]; name = opt(d, "name"), description = opt(d, "description"), by = person_of(c))
+    # The project's papers are judged again against what it is about now.
+    (opt(d, "description") === nothing && opt(d, "name") === nothing) || start_judging_project(c.kb, c[:key])
     Dict("project" => Dict(pairs(only(p for p in projects(c.kb) if p.key == uppercase(c[:key])))))
 end
 
@@ -147,6 +156,7 @@ route!("POST", "/api/projects/:key/focus-areas"; need = "tasks.edit", project = 
     else
         set_project_focus_area!(c.kb, key, String(get(d, "name", "")), String(get(d, "description", "")); id = Int(id), by)
     end
+    start_judging_project(c.kb, key)                # its papers judged again, and others looked for, against the areas now
     Dict("focus_areas" => focus_areas_json(c.kb, key))
 end
 
@@ -244,8 +254,11 @@ route!("POST", "/api/projects/:key/milestone-update"; need = "tasks.edit", proje
     Dict("milestone" => only(filter(m -> m.name == name, milestones(c.kb, c[:key]))))
 end
 
-route!(c -> Dict("active_milestone" => set_active_milestone!(c.kb, c[:key], get(json_body(c), "name", ""))),
-       "POST", "/api/projects/:key/active-milestone"; need = "tasks.edit", project = MAINTAIN)
+route!("POST", "/api/projects/:key/active-milestone"; need = "tasks.edit", project = MAINTAIN) do c
+    m = set_active_milestone!(c.kb, c[:key], get(json_body(c), "name", ""))
+    start_judging_project(c.kb, c[:key])            # the project's present goal is part of its brief
+    Dict("active_milestone" => m)
+end
 
 route!("POST", "/api/projects/:key/milestone-done"; need = "tasks.edit", project = MAINTAIN) do c
     d = json_body(c)
@@ -256,7 +269,11 @@ route!("POST", "/api/projects/:key/milestone-done"; need = "tasks.edit", project
 end
 
 # What the project works from: a source named as it is mentioned anywhere, and why it matters.
-route!(library_reply, "GET", "/api/projects/:key/library"; need = "tasks.view", project = VIEW)
+route!("GET", "/api/projects/:key/library"; need = "tasks.view", project = VIEW) do c
+    # Papers not judged against the project's brief as it is now are judged as the library is looked at.
+    library_out_of_date(c.kb, c[:key]) && start_judging_project(c.kb, c[:key]; fresh = false)
+    library_reply(c)
+end
 route!("POST", "/api/projects/:key/library"; need = "tasks.edit", project = CONTRIBUTE) do c
     d = json_body(c)
     library_add!(c.kb, c[:key], get(d, "source", ""); why = get(d, "why", ""), by = person_of(c), c.caller)

@@ -160,11 +160,14 @@ const LIBRARY_JUDGE = "judge"
 
 Put paper `doc_id` in project `key`'s library as the judge found it bears on the project, kept at once,
 with `why`, returning the item's id. Nothing is done, and `nothing` returned, where it is in the library
-already or a person declined it for the project (see [`library_remove!`](@ref)).
+already, a person declined it for the project (see [`library_remove!`](@ref)), or the knowledge base
+does not have it.
 """
 function include_in_library!(kb::KB, key::AbstractString, doc_id::AbstractString; why::AbstractString)
     pid = project_id(kb, key)
     held(sql) = !isempty(query(kb, sql, (pid, doc_id)))
+    # A watched paper rated before it is taken in is included as it arrives (see `include_rated!`).
+    ismissing(paper_id(kb, doc_id)) && return nothing
     (held("SELECT 1 FROM library WHERE project_id = ? AND kind = 'paper' AND target = ?") ||
      held("SELECT 1 FROM library_declined WHERE project_id = ? AND kind = 'paper' AND target = ?")) && return nothing
     id = insert_row!(kb, """INSERT INTO library (project_id, kind, target, why, status, added_by, by_agent, added_at)
@@ -172,3 +175,407 @@ function include_in_library!(kb::KB, key::AbstractString, doc_id::AbstractString
     tasks_changed!()
     return Int(id)
 end
+
+# ── Placing a paper for the projects ─────────────────────────────────────────────────────────────────
+
+"""
+    paper_vectors(kb, ids) -> Dict{String,Vector{Float64}}
+
+Documents' unit embeddings in the landscape layer (see [`landscape_layer`](@ref)) by id. Those without
+one are left out, and all of them where there is no landscape layer or Qdrant does not answer.
+"""
+function paper_vectors(kb::KB, ids)
+    ids = unique(String.(collect(ids)))
+    out = Dict{String,Vector{Float64}}()
+    isempty(ids) && return out
+    l = try landscape_layer(kb.config) catch; return out end
+    rows = query(kb, """SELECT p.doc_id, e.point_id FROM embeddings e JOIN papers p ON p.id = e.paper_id
+                        WHERE e.layer = ? AND p.doc_id IN ($(in_marks(length(ids))))""", (l.name, ids...))
+    isempty(rows) && return out
+    got = try
+        fetch_vectors(collection_name(kb.config, l), [String(r.point_id) for r in rows])
+    catch e
+        @warn "Could not read the papers' vectors to place them for the projects" exception = e
+        return out
+    end
+    for r in rows
+        v = get(got, String(r.point_id), nothing)
+        v === nothing || (out[String(r.doc_id)] = Float64.(v[1]) ./ max(norm(v[1]), eps()))
+    end
+    return out
+end
+
+"""
+    project_area_vectors(kb, key) -> Union{Matrix{Float64},Nothing}
+
+What project `key` is placed by, embedded in the landscape layer as unit columns: its kept focus areas,
+else the start of its description; `nothing` when it has neither, or there is no landscape layer.
+"""
+function project_area_vectors(kb::KB, key::AbstractString)
+    l = try landscape_layer(kb.config) catch; return nothing end
+    areas = project_focus_areas(kb, key; proposed = false)
+    texts = if isempty(areas)
+        d = strip(plain_at_references(String(coalesce(scalar(kb, "SELECT description FROM projects WHERE key = ?", (uppercase(strip(key)),)), ""))))
+        isempty(d) ? String[] : [first(d, BRIEF_DESCRIPTION_CHARS)]
+    else
+        ["$(a.name): $(a.description)" for a in areas]
+    end
+    isempty(texts) && return nothing
+    return unit_columns(reduce(hcat, [Float64.(query_vector(kb.config, l, t)) for t in texts]))
+end
+
+"""
+    place_for_project(areas, library, u) -> (; score, nearest)
+
+Where the document of unit embedding `u` lies for a project, as the watch places papers for the group
+(see [`place_watched`](@ref)): `nearest`, the project's library papers nearest it, best first (up to
+three, from `library`, their embeddings by id), and `score`, the mean of its nearness to the project's
+nearest area (`areas`, see [`project_area_vectors`](@ref)) and to its nearest library paper, or the one
+of the two the project has; `missing` with neither.
+"""
+function place_for_project(areas, library::AbstractDict, u::AbstractVector)
+    near = sort!([(id, dot(v, u)) for (id, v) in library]; by = x -> -x[2])
+    parts = Float64[]
+    areas === nothing || push!(parts, maximum(areas' * u))
+    isempty(near) || push!(parts, near[1][2])
+    score = isempty(parts) ? missing : round(sum(parts) / length(parts); digits = 4)
+    return (; score, nearest = [id for (id, _) in first(near, 3)])
+end
+
+"How many projects a paper is judged for as it is classified; past this, those holding it and those it is placed nearest."
+const PROJECTS_JUDGED = Ref(8)
+
+"""
+    projects_to_judge(kb, id) -> Vector{NamedTuple}
+
+The projects document `id` is judged for as it is classified (see [`classify!`](@ref)), each
+`(; key, basis, score, text)`: `text` what the judge is told of it, its brief (see
+[`project_brief`](@ref)) and the papers of its library nearest the document with why they matter, so
+the document is judged against what the project works from; `basis` the hash of its brief and `score`
+the document's placement (see [`place_for_project`](@ref)). Open literature only is judged, and for
+the projects not archived: all of them up to [`PROJECTS_JUDGED`](@ref), past that those holding it in
+their library and then those it is placed nearest.
+"""
+function projects_to_judge(kb::KB, id::AbstractString)
+    is_literature(id) && isequal(scalar(kb, "SELECT access FROM papers WHERE doc_id = ?", (id,)), "open") || return NamedTuple[]
+    keys_ = [String(p.key) for p in projects(kb)]
+    isempty(keys_) && return NamedTuple[]
+    shelves = Dict(k => String[] for k in keys_)
+    whys = Dict{Tuple{String,String},String}()
+    for r in query(kb, """SELECT p.key, l.target, l.why FROM library l JOIN projects p ON p.id = l.project_id
+                          WHERE l.kind = 'paper' AND l.status = 'kept' AND l.target != ? AND p.archived = 0""", (id,))
+        haskey(shelves, r.key) || continue
+        push!(shelves[r.key], String(r.target))
+        whys[(String(r.key), String(r.target))] = String(r.why)
+    end
+    vectors = paper_vectors(kb, [id; reduce(vcat, values(shelves); init = String[])])
+    u = get(vectors, id, nothing)
+    placed = map(keys_) do k
+        lib = Dict(t => vectors[t] for t in shelves[k] if haskey(vectors, t))
+        u === nothing ? (; key = k, score = missing, nearest = first(reverse(shelves[k]), 3)) :
+                        (; key = k, place_for_project(project_area_vectors(kb, k), lib, u)...)
+    end
+    if length(placed) > PROJECTS_JUDGED[]
+        holding = Set(keys(library_holding(kb, "paper", id)))
+        sort!(placed; by = p -> (!(p.key in holding), -coalesce(p.score, -Inf)))
+        placed = first(placed, PROJECTS_JUDGED[])
+    end
+    shown = unique(String[x for p in placed for x in p.nearest])
+    titles = isempty(shown) ? Dict{String,String}() :
+        Dict(String(r.doc_id) => String(coalesce(r.title, r.doc_id))
+             for r in query(kb, "SELECT doc_id, title FROM papers WHERE doc_id IN ($(in_marks(length(shown))))", Tuple(shown)))
+    return map(placed) do p
+        brief = project_brief(kb, p.key)
+        io = IOBuffer()
+        print(io, brief)
+        if !isempty(p.nearest)
+            println(io, "Papers in its library", u === nothing ? "" : " nearest this document", ":")
+            for t in p.nearest
+                w = get(whys, (p.key, t), "")
+                println(io, "- ", get(titles, t, t), isempty(w) ? "" : " (why it matters to the project: $w)")
+            end
+        end
+        (; key = p.key, basis = bytes2hex(sha256(brief)), score = p.score, text = String(take!(io)))
+    end
+end
+
+"""
+    note_project_ratings!(kb, id, asked, judged; by) -> Int
+
+Keep the judge's ratings of document `id` for the projects `asked` (see [`projects_to_judge`](@ref)):
+`judged` as the judge replied, `[{"key", "relevance", "note"}]`, each with its project's placement and
+the brief it was judged against. A paper rated related or central for a project is included in its
+library (see [`include_in_library!`](@ref)), with the note as why. Returns how many were rated.
+"""
+function note_project_ratings!(kb::KB, id::AbstractString, asked, judged; by::AbstractString)
+    judged isa AbstractVector || return 0
+    n = 0
+    for e in judged
+        e isa AbstractDict || continue
+        k = uppercase(strip(string(get(e, "key", ""))))
+        a = findfirst(x -> x.key == k, asked)
+        rel = get(e, "relevance", nothing)
+        (a === nothing || !(rel isa Integer)) && continue
+        rate_for_project!(kb, k, id, rel, string(something(get(e, "note", nothing), "")); score = asked[a].score,
+                          basis = asked[a].basis, by)
+        n += 1
+    end
+    return n
+end
+
+"""
+    rate_for_project!(kb, key, id, relevance, note; score = missing, basis, by)
+
+Keep the judge `by`'s rating of document `id` for project `key`, `relevance` 0-3 with a sentence
+`note`, judged against the brief whose hash is `basis` (see [`project_basis`](@ref)), with its
+placement `score` where it was placed. Rated related or central, it is included in the project's library
+(see [`include_in_library!`](@ref)), with the note as why.
+"""
+function rate_for_project!(kb::KB, key::AbstractString, id::AbstractString, relevance::Integer, note::AbstractString;
+                           score = missing, basis::AbstractString, by::AbstractString)
+    rel, note = clamp(relevance, 0, 3), strip(note)
+    execute!(kb, """INSERT INTO project_relevance (project_id, doc_id, score, relevance, note, judged_by, judged_at, basis)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                    ON CONFLICT (project_id, doc_id) DO UPDATE SET score = coalesce(excluded.score, score),
+                        relevance = excluded.relevance, note = excluded.note, judged_by = excluded.judged_by,
+                        judged_at = excluded.judged_at, basis = excluded.basis""",
+             (project_id(kb, key), id, score, rel, note, by, now_iso(), basis))
+    rel >= 2 && include_in_library!(kb, key, id; why = note)
+    return nothing
+end
+
+"""
+    project_ratings(kb, doc_id) -> Dict{String,NamedTuple}
+
+The judge's ratings of document `doc_id` for the projects, by project key, each
+`(; relevance, note, current)`, `current` whether it was judged against the project's brief as it is
+now. Who may see each project's is for the caller to decide.
+"""
+function project_ratings(kb::KB, doc_id::AbstractString)
+    rows = query(kb, """SELECT p.key, r.relevance, r.note, r.basis FROM project_relevance r JOIN projects p ON p.id = r.project_id
+                        WHERE r.doc_id = ? AND r.relevance IS NOT NULL""", (doc_id,))
+    return Dict(String(r.key) => (; relevance = Int(r.relevance), note = String(r.note), current = r.basis == project_basis(kb, r.key))
+                for r in rows)
+end
+
+# ── Judging a project's papers ───────────────────────────────────────────────────────────────────────
+
+"Whether document `id` is judged for the projects: literature open to every reader, whose ratings any project's members may see."
+judged_for_projects(kb::KB, id::AbstractString) =
+    is_literature(id) && isequal(scalar(kb, "SELECT access FROM papers WHERE doc_id = ?", (id,)), "open")
+
+"How many papers from elsewhere in the knowledge base one judging of a project weighs, of those placed nearest it."
+const PROJECT_CANDIDATES = Ref(40)
+
+"How many papers the judge rates for a project in one request."
+const PROJECT_BATCH = 10
+
+const PROJECT_JUDGE_SYSTEM = "You judge which research papers matter to a research group's project. Reply with a JSON object only."
+
+"""
+    project_candidates(kb, key; limit = PROJECT_CANDIDATES[]) -> Vector{NamedTuple}
+
+The papers of the knowledge base placed nearest project `key` that it has not weighed: searched by its
+focus areas (or description) and by the papers of its library, as `(; id, score)`, nearest first. Left
+out are those in its library, those a person declined for it, those judged for it against its brief as
+it is now, and those not judged for projects (see [`judged_for_projects`](@ref)). Empty where there is
+no landscape layer or Qdrant does not answer.
+"""
+function project_candidates(kb::KB, key::AbstractString; limit::Integer = PROJECT_CANDIDATES[])
+    k = uppercase(strip(key))
+    pid = project_id(kb, k)
+    l = try landscape_layer(kb.config) catch; return NamedTuple[] end
+    coll = collection_name(kb.config, l)
+    shelf = [String(r.target) for r in query(kb, "SELECT target FROM library WHERE project_id = ? AND kind = 'paper' ORDER BY added_at DESC", (pid,))]
+    areas = project_area_vectors(kb, k)
+    probes = Vector{Float64}[]
+    areas === nothing || append!(probes, collect(eachcol(areas)))
+    append!(probes, collect(values(paper_vectors(kb, first(shelf, 10)))))
+    isempty(probes) && return NamedTuple[]
+    best = Dict{String,Float64}()
+    for u in probes
+        hits = try vector_search(coll, u; limit = limit) catch e
+            @warn "Could not search for papers near the project" project = k exception = e
+            return NamedTuple[]
+        end
+        for h in hits
+            id = String(split(h.key, ':'; limit = 2)[end])
+            best[id] = max(get(best, id, -Inf), h.score)
+        end
+    end
+    basis = project_basis(kb, k)
+    weighed = Set(String(r.doc_id) for r in query(kb, """SELECT doc_id FROM project_relevance WHERE project_id = ? AND basis = ?
+                                                       UNION SELECT target FROM library_declined WHERE project_id = ? AND kind = 'paper'""",
+                                                  (pid, basis, pid)))
+    union!(weighed, shelf)
+    found = [(; id, score = round(s; digits = 4)) for (id, s) in best if !(id in weighed) && judged_for_projects(kb, id)]
+    return first(sort!(found; by = x -> -x.score), limit)
+end
+
+"""
+    judge_project!(kb, key; progress, cancelled) -> (; rated, included)
+
+Have the judge rate papers for project `key` against its brief and what it works from: its library's
+papers whose rating is missing or was made against another brief (see [`project_basis`](@ref)), then
+the papers placed nearest it that it has not weighed (see [`project_candidates`](@ref)). Those rated
+related or central are included in its library. Returns how many were rated and how many included.
+"""
+function judge_project!(kb::KB, key::AbstractString; progress = msg -> nothing, cancelled = () -> false)
+    k = uppercase(strip(key))
+    pid = project_id(kb, k)
+    basis = project_basis(kb, k)
+    stale = [String(r.target) for r in query(kb, """SELECT l.target FROM library l
+                                                    LEFT JOIN project_relevance r ON r.project_id = l.project_id AND r.doc_id = l.target
+                                                    WHERE l.project_id = ? AND l.kind = 'paper' AND l.status = 'kept'
+                                                      AND (r.basis IS NULL OR r.basis != ?)""", (pid, basis))
+             if judged_for_projects(kb, String(r.target))]
+    progress("looking for papers near $k")
+    found = project_candidates(kb, k)
+    todo = [[(; id, score = missing) for id in stale]; found]
+    held = Set(String(r.target) for r in query(kb, "SELECT target FROM library WHERE project_id = ? AND kind = 'paper'", (pid,)))
+    rated, included = 0, 0
+    for (i, batch) in enumerate(Iterators.partition(todo, PROJECT_BATCH))
+        cancelled() && break
+        progress("rating papers for $k: $(min(i * PROJECT_BATCH, length(todo))) of $(length(todo))")
+        for (id, rel) in rate_batch_for_project!(kb, k, collect(batch); basis)
+            rated += 1
+            rel >= 2 && !(id in held) && (included += 1; push!(held, id))
+        end
+    end
+    return (; rated, included)
+end
+
+"""
+Rate `batch` (`(; id, score)`s) for project `k` in one request to the judge, each paper by its title,
+abstract and one line, with the papers of the project's library nearest it. Returns the ratings kept,
+`id => relevance`.
+"""
+function rate_batch_for_project!(kb::KB, k::AbstractString, batch; basis::AbstractString)
+    s = judge(kb.config)
+    ids = [x.id for x in batch]
+    rows = Dict(String(r.doc_id) => r for r in query(kb, "SELECT p.id, p.doc_id, p.title, p.abstract FROM papers p WHERE p.doc_id IN ($(in_marks(length(ids))))",
+                                                    Tuple(ids)))
+    shelf = Dict(String(r.target) => (String(coalesce(r.title, r.target)), String(r.why)) for r in
+                 query(kb, """SELECT l.target, l.why, p.title FROM library l LEFT JOIN papers p ON p.doc_id = l.target
+                              WHERE l.project_id = ? AND l.kind = 'paper' AND l.status = 'kept'""", (project_id(kb, k),)))
+    vectors = paper_vectors(kb, [ids; collect(keys(shelf))])
+    io = IOBuffer()
+    print(io, project_brief(kb, k), "Papers to judge for it:\n\n")
+    for id in ids
+        r = get(rows, id, nothing)
+        r === nothing && continue
+        c = classification(kb, id)
+        println(io, "[$id] ", coalesce(r.title, ""))
+        println(io, first(coalesce(r.abstract, ""), 1200))
+        c === nothing || isempty(string(get(c, "one_line", ""))) || println(io, "In one line: ", c["one_line"])
+        u = get(vectors, id, nothing)
+        near = u === nothing ? String[] :
+               place_for_project(nothing, Dict(t => vectors[t] for t in keys(shelf) if t != id && haskey(vectors, t)), u).nearest
+        isempty(near) || println(io, "Nearest in the project's library: ",
+                                 join(("$(shelf[t][1])$(isempty(shelf[t][2]) ? "" : " ($(shelf[t][2]))")" for t in near), "; "))
+        println(io)
+    end
+    print(io, """
+        For each paper, judge how relevant it is to this project's research and to the papers it works from:
+        0 unrelated, 1 peripheral, 2 related, 3 central, with one sentence on how it bears on the project's work,
+        or why it does not. Reply as JSON: {"papers": [{"id": "...", "relevance": 0, "note": "..."}]}, one entry per paper.""")
+    d = reply_json(ask(s, PROJECT_JUDGE_SYSTEM, String(take!(io))), "The judge")
+    scores = Dict(x.id => x.score for x in batch)
+    out = Pair{String,Int}[]
+    for p in get(d, "papers", [])
+        p isa AbstractDict || continue
+        id = replace(String(string(get(p, "id", ""))), r"^arXiv:"i => "", r"v\d+$" => "")
+        rel = get(p, "relevance", nothing)
+        (haskey(scores, id) && rel isa Integer) || continue
+        rate_for_project!(kb, k, id, rel, string(something(get(p, "note", nothing), "")); score = scores[id], basis, by = s.name)
+        push!(out, id => clamp(rel, 0, 3))
+    end
+    return out
+end
+
+# Each project's judging running now, by key: one at a time for a project.
+const PROJECT_JUDGING = Dict{String,Any}()
+const PROJECT_JUDGING_LOCK = ReentrantLock()
+
+"""
+    start_judging_project(kb, key) -> Union{Job,Nothing}
+
+Start judging project `key`'s papers as a job (see [`judge_project!`](@ref)), unless one is running for
+it or nothing can judge here; returns the job, or `nothing`.
+"""
+function start_judging_project(kb::KB, key::AbstractString; fresh::Bool = true)
+    k = uppercase(strip(key))
+    isempty(cannot_run(kb, "classify", String[]; fresh)) || return nothing
+    return lock(PROJECT_JUDGING_LOCK) do
+        j = get(PROJECT_JUDGING, k, nothing)
+        j === nothing || j.status != :running || return nothing
+        PROJECT_JUDGING[k] = start_job("judge papers for $k"; changes = changes_stamp(kb.config)) do job
+            r = judge_project!(kb, k; progress = m -> report!(job, m), cancelled = () -> cancelled(job))
+            report!(job, "rated $(r.rated) paper(s) for $k, $(r.included) included in its library")
+            r
+        end
+    end
+end
+
+"Whether project `key`'s library holds a paper not judged for it against its brief as it is now (see [`judge_project!`](@ref))."
+function library_out_of_date(kb::KB, key::AbstractString)
+    pid, basis = project_id(kb, key), project_basis(kb, key)
+    return any(r -> judged_for_projects(kb, String(r.target)),
+               query(kb, """SELECT l.target FROM library l
+                            LEFT JOIN project_relevance r ON r.project_id = l.project_id AND r.doc_id = l.target
+                            WHERE l.project_id = ? AND l.kind = 'paper' AND l.status = 'kept' AND (r.basis IS NULL OR r.basis != ?)""",
+                     (pid, basis)))
+end
+
+# ── The watch, for the projects ──────────────────────────────────────────────────────────────────────
+
+"""
+    watch_projects(kb, ids) -> Vector{NamedTuple}
+
+The projects the watched papers `ids` are judged for with the group (see [`judge_watched!`](@ref)), each
+`(; key, basis, score, text)`, `text` its brief and `score` missing: the projects not archived, and past [`PROJECTS_JUDGED`](@ref)
+those whose focus areas (or description) the papers lie nearest on average, by their stored embeddings.
+"""
+function watch_projects(kb::KB, ids)
+    keys_ = [String(p.key) for p in projects(kb)]
+    if length(keys_) > PROJECTS_JUDGED[]
+        us = [blob_vector(r.vector) for r in query(kb, "SELECT vector FROM watch WHERE doc_id IN ($(in_marks(length(ids)))) AND vector IS NOT NULL",
+                                                    Tuple(ids))]
+        near(k) = (a = project_area_vectors(kb, k); a === nothing || isempty(us) ? -Inf : sum(maximum(a' * u) for u in us) / length(us))
+        keys_ = first(sort(keys_; by = k -> -near(k)), PROJECTS_JUDGED[])
+    end
+    return [(brief = project_brief(kb, k); (; key = k, basis = bytes2hex(sha256(brief)), score = missing, text = brief)) for k in keys_]
+end
+
+"""
+    include_rated!(kb, id) -> Int
+
+Include document `id`, now in the knowledge base, in the library of each project that rated it related
+or central against its brief as it is now (a watched paper is rated before it is taken in, see
+[`take_watched!`](@ref)). Returns how many libraries took it.
+"""
+function include_rated!(kb::KB, id::AbstractString)
+    n = 0
+    for r in query(kb, """SELECT p.key, r.note, r.basis FROM project_relevance r JOIN projects p ON p.id = r.project_id
+                          WHERE r.doc_id = ? AND r.relevance >= 2 AND p.archived = 0""", (id,))
+        r.basis == project_basis(kb, r.key) || continue
+        include_in_library!(kb, r.key, id; why = r.note) === nothing || (n += 1)
+    end
+    return n
+end
+
+"""
+    project_watch(kb, key; limit = 8) -> Vector{NamedTuple}
+
+The new papers the watch found that the judge rated related or central for project `key`, latest
+first: `(; id, slug, title, relevance, note, taken)`, `taken` how the knowledge base took it ("read",
+"recorded") or `""`.
+"""
+project_watch(kb::KB, key::AbstractString; limit::Integer = 8) =
+    [(; id = String(r.doc_id), slug = page_slug(String(r.doc_id)), title = String(r.title), relevance = Int(r.relevance),
+        note = String(r.note), taken = String(coalesce(r.taken, "")))
+     for r in query(kb, """SELECT w.doc_id, w.title, r.relevance, r.note, w.taken FROM watch w
+                           JOIN project_relevance r ON r.doc_id = w.doc_id
+                           WHERE r.project_id = ? AND r.relevance >= 2
+                             AND w.doc_id NOT IN (SELECT target FROM library_declined WHERE project_id = r.project_id)
+                           ORDER BY w.published DESC, r.relevance DESC LIMIT ?""", (project_id(kb, key), limit))]

@@ -64,10 +64,19 @@ end
 const CLASSIFY_SYSTEM = "You classify research documents for a research group's knowledge base, and read their " *
                         "metadata. Reply with a JSON object only."
 
-function classify_prompt(p, front::AbstractString, summary::AbstractString, categories, group::AbstractString)
+function classify_prompt(p, front::AbstractString, summary::AbstractString, categories, group::AbstractString;
+                         projects = NamedTuple[])
     known = join(("$c ($(category_title(c)))" for c in categories), ", ")
+    # The group's projects, each with its brief and the papers it works from (see `projects_to_judge`).
+    shown = isempty(projects) ? "" : "\nThe group's projects:\n\n" * join(("[$(x.key)] $(x.text)" for x in projects), "\n")
+    rate = isempty(projects) ? "" : """
+        - "projects": one entry for each of the group's projects above, as {"key": "...", "relevance": 0 to 3,
+          "note": "..."}: how relevant the document is to that project's research and to the papers it works from,
+          from 0 (unrelated) to 3 (central), and one sentence on how it bears on the project's work, or why it does not.
+        """
     """
     The group: $group
+    $shown
 
     Title: $(coalesce(p.title, ""))
     Authors on record: $(join(json_list(p.authors), ", "))
@@ -95,7 +104,7 @@ function classify_prompt(p, front::AbstractString, summary::AbstractString, cate
     - "one_line": one sentence saying what the document contributes.
     - "relevance": how relevant it is to the group described above, from 0 (unrelated) to 3 (central).
     - "relevance_note": one or two sentences on how it relates to the group's work.
-    """
+    $rate"""
 end
 
 """
@@ -104,7 +113,8 @@ end
 Have an LLM classify a document from its opening text, abstract and summary: its type and venue,
 categories, research areas, methods, applications, keywords, a one-line description, and how
 relevant it is to the group (the config's `group_description`). The classification is stored and
-returned. Authors, year and abstract are copied to the document's record where it has none, and
+returned. In the same request it is rated for the group's projects (see [`projects_to_judge`](@ref)),
+whose ratings are kept apart (see [`note_project_ratings!`](@ref)). Authors, year and abstract are copied to the document's record where it has none, and
 the category where it has none (an arXiv paper keeps arXiv's).
 """
 function classify!(kb::KB, id::AbstractString; summarizer = kb.config.summarizer)
@@ -116,14 +126,18 @@ function classify!(kb::KB, id::AbstractString; summarizer = kb.config.summarizer
                               (p.id, something(shown_summarizer(kb, id), ""))), "")
     categories = sort!(unique([collect(keys(ARXIV_CATEGORIES)); [r.c for r in query(kb,
         "SELECT DISTINCT primary_category AS c FROM papers WHERE primary_category IS NOT NULL AND primary_category != ''")]]))
+    asked = projects_to_judge(kb, id)
     text = try
-        ask(s, CLASSIFY_SYSTEM, classify_prompt(p, first(front, 6000), summary, categories, kb.config.group.description))
+        ask(s, CLASSIFY_SYSTEM, classify_prompt(p, first(front, 6000), summary, categories, kb.config.group.description;
+                                                projects = asked))
     catch e
         e isa InterruptException || note_summary!(s.name, e)
         rethrow()
     end
     note_summary!(s.name)
     c = reply_json(text, "The classifier")
+    # The projects' ratings are kept apart from the classification, which every reader of the document sees.
+    judged = pop!(c, "projects", nothing)
     has(x) = !ismissing(x) && !isempty(strip(string(x)))
     authors = isempty(json_list(p.authors)) ? String.(get(c, "authors", String[])) : json_list(p.authors)
     year = get(c, "year", nothing)
@@ -142,6 +156,7 @@ function classify!(kb::KB, id::AbstractString; summarizer = kb.config.summarizer
                         WHERE id = ?""", (category, JSON.json(categories_list), JSON.json(authors), published, abstract, p.id))
         execute!(kb, "INSERT OR REPLACE INTO classifications VALUES (?, ?, ?, ?, ?)",
                  (p.id, s.name, s.model, JSON.json(c), now_iso()))
+        note_project_ratings!(kb, id, asked, judged; by = s.name)
     end
     return c
 end

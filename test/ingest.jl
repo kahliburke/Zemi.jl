@@ -259,7 +259,8 @@ end
         reply = occursin("New papers:", prompt) ?
             Dict("papers" => filter(p -> occursin("[$(p["id"])]", prompt),         # those it was given
                                     [Dict("id" => "2610.00001", "relevance" => 3, "reason" => "A reef survey design."),
-                                     Dict("id" => "2610.00002", "relevance" => 1, "reason" => "Tangential.")])) :
+                                     Dict("id" => "2610.00002", "relevance" => 1, "reason" => "Tangential.",
+                                          "projects" => [Dict("key" => "BL", "relevance" => 3, "note" => "Heat thresholds.")])])) :
             Dict("id" => match(r"Candidates:\n\n\[([^\]]+)\]", prompt)[1], "why" => "It bears on the reef study.", "relevance" => 1)
         K.HTTP.Response(200, K.JSON.json(Dict("choices" => [Dict("message" => Dict("content" => K.JSON.json(reply)))])))
     end
@@ -270,8 +271,12 @@ end
             K.execute!(kb, "INSERT INTO watch (doc_id, title, authors, abstract, published, category, score, area, area_score, nearest, found_at) VALUES (?, ?, '[]', 'About it.', '2026-10-01', 'physics.ao-ph', ?, 'Corals', 0.5, '[]', ?)",
                        (id, "Paper $id", score, K.now_iso()))
         end
+        K.create_project!(kb, "Bleaching"; key = "BL", description = "Why corals bleach.", by = K.person("Ada"))
         @test judge_watched!(kb; batch = 1) == 2 && length(asked) == 2                # every paper, a batch at a time
         @test occursin("Paper 2610.00002", asked[end]) && occursin(kb.config.group.description, asked[end])
+        # Each is rated for the group's projects too.
+        @test occursin("[BL] The project Bleaching (BL).", asked[end])
+        @test [(w.id, w.relevance, w.note) for w in K.project_watch(kb, "BL")] == [("2610.00002", 3, "Heat thresholds.")]
         @test judge_watched!(kb) == 0                                              # judged once
         @test [(w.id, w.relevance) for w in watched(kb)] == [("2610.00001", 3), ("2610.00002", 1)]
         @test [c.id for c in K.daily_candidates(kb)] == ["2610.00001"]             # only the promoted, no unread papers yet
@@ -488,6 +493,21 @@ end
     took = K.take_watched!(kb; read_in_full = (ids, _) -> append!(read, ids), record = ids -> nothing, cancelled = () -> !isempty(read))
     @test took.read == read == ["2610.00031"] && ismissing(K.paper_id(kb, "2610.00032"))
     @test K.take_watched!(kb; read_in_full = (ids, _) -> append!(read, ids), record = ids -> nothing).read == ["2610.00032"]
+    close(kb)
+    # A paper a project rated central is taken in for it though the group rated it peripheral, and is in
+    # the project's library as it arrives; the project lists it among the new papers found for it.
+    kb = open_kb(temp_config(layers = Layer[]))
+    K.create_project!(kb, "Bleaching"; key = "BL", description = "Why corals bleach.", by = K.person("Ada"))
+    rate("2610.00051", 1, "Tangential to the group.")
+    K.rate_for_project!(kb, "BL", "2610.00051", 3, "The heat thresholds the project tests."; basis = K.project_basis(kb, "BL"), by = "judge")
+    @test isempty(K.library(kb, "BL"))                                  # not in the knowledge base yet
+    @test [(w.id, w.relevance, w.taken) for w in K.project_watch(kb, "BL")] == [("2610.00051", 3, "")]
+    read = String[]
+    @test K.take_watched!(kb; read_in_full = (ids, _) -> append!(read, ids), record = ids -> nothing).read == ["2610.00051"]
+    x = only(K.library(kb, "BL"))
+    @test (x.target, x.added_by, x.why) == ("2610.00051", K.LIBRARY_JUDGE, "The heat thresholds the project tests.")
+    @test only(K.mentions(kb, "2610.00051")).message == "peripheral: Tangential to the group."
+    @test only(K.project_watch(kb, "BL")).taken == "read"
     close(kb)
 end
 

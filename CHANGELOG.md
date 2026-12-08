@@ -16,6 +16,11 @@
   the project as far as it asks (`access = :view`, or contributors by default), over `/mcp` and to
   the project's Agent panel. The hubs' catalogs are kept, so the tools are served while a hub sleeps.
 - Requires Kaimon 2.18.
+- **What a project researches**: a project has focus areas of its own, and each paper read is rated
+  for each project against its focus areas, description, active milestone and the library papers
+  nearest it. Papers rated related or central go into the project's library at once; one taken out
+  is not put back. The arXiv watch rates new papers for the projects, and takes in one central to a
+  project. Papers can be added on the site straight into a project's library.
 
 ### Fixes
 

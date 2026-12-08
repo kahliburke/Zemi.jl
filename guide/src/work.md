@@ -124,6 +124,28 @@ kept in the data folder as `push_key`.
 A project's **library** holds the papers, notebooks and codebases it works from, each with why it
 matters. An agent's addition is proposed until a person keeps it.
 
+### What a project researches
+
+A project narrows the group's research, or reaches past it. Its **focus areas**, under About on its
+board, name the topics it works on, each with a sentence on what it wants to know. With its
+description and active milestone they make the project's brief, which papers are judged against for
+it. An agent may propose a focus area (`project_focus`); a maintainer keeps it.
+
+Each paper read is rated for the projects as it is classified, against each brief and the library
+papers nearest it: unrelated, peripheral, related or central, with a sentence on why. A paper rated
+related or central goes into the project's library at once, marked as the judge's. One taken out is
+declined for the project and stays out until someone adds it. The library lists papers by rating, and
+a paper's page shows its rating for each project the reader sees.
+
+Changing a project's focus areas, description or active milestone starts a judging of its papers:
+its library rated again against the new brief, and the papers placed nearest it in the knowledge base
+rated for it. Opening a library whose ratings are out of date does the same. The arXiv watch rates new
+papers for the projects too; one central to a project is taken in even when the group rates it
+peripheral, and the project's About lists the new papers found for it.
+
+Adding papers on the site, or with the `add_pdf` and `ingest` tools, can put them in a project's
+library at once. Only papers open to every reader are rated for projects.
+
 ```@raw html
 <figure class="shot">
   <img class="light-only" src="./assets/screenshots/library-light.png" alt="A project's library">

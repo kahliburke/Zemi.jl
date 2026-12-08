@@ -551,7 +551,91 @@ end
     b = K.library_add!(kb, "BL", "2609.00002"; by = bot)
     K.library_remove!(kb, "BL", b; by = bot)
     @test K.include_in_library!(kb, "BL", "2609.00002"; why = "Recovery rates.") !== nothing
+    # Added from the site into a project's library, as the person's own.
+    post(body) = (r = K.respond_local(kb, K.HTTP.Request("POST", "/api/documents", ["X-Zemi" => "1", "Content-Type" => "application/json"],
+                                                         K.JSON.json(body))); (r.status, K.JSON.parse(String(r.body))))
+    status, body = post(Dict("arxiv" => "2609.00003", "read" => false, "project" => "BL", "why" => "Recovery after a mass bleaching."))
+    @test status == 200 && body["ids"] == ["2609.00003"]
+    x = only(x for x in K.library(kb, "BL") if x.target == "2609.00003")
+    @test (x.status, x.why, x.by_agent) == ("kept", "Recovery after a mass bleaching.", false)
+    @test post(Dict("arxiv" => "2609.00004", "read" => false, "project" => "NONE"))[1] == 404
     close(kb)
+end
+
+@zset "papers rated for the projects as they are classified" begin
+    HTTP, JSON = K.HTTP, K.JSON
+    prompts = String[]
+    port = 18000 + rand(0:999)
+    server = HTTP.serve!("127.0.0.1", port) do req
+        push!(prompts, JSON.parse(String(req.body))["messages"][2]["content"])
+        reply = occursin("Papers to judge for it", last(prompts)) ?
+            Dict("papers" => [Dict("id" => "arXiv:2609.00001v2", "relevance" => 2, "note" => "Thresholds that recovery starts from."),
+                              Dict("id" => "2609.00002", "relevance" => 3, "note" => "The project's heat-stress experiments."),
+                              Dict("id" => "2609.00003", "relevance" => 3, "note" => "Not asked about.")]) :
+            Dict("document_type" => "journal article", "relevance" => 1, "relevance_note" => "Reef work, at a remove.",
+                     "projects" => [Dict("key" => "BL", "relevance" => 3, "note" => "Sets the bleaching threshold the project tests."),
+                                    Dict("key" => "sv", "relevance" => 1, "note" => "Not a survey method."),
+                                    Dict("key" => "XX", "relevance" => 3, "note" => "Not asked about.")])
+        HTTP.Response(200, JSON.json(Dict("choices" => [Dict("message" => Dict("content" => JSON.json(reply)))],
+                                          "usage" => Dict("prompt_tokens" => 10, "completion_tokens" => 5))))
+    end
+    try
+        s = Summarizer(; name = "stand-in", url = "http://127.0.0.1:$port", model = "m")
+        kb = open_kb(temp_config(summarizers = [s], summarizer = "stand-in", code_summarizer = "stand-in", judge = "stand-in",
+                                 layers = Layer[]))
+        me = K.person("Ada")
+        K.create_project!(kb, "Bleaching"; key = "BL", description = "Why corals bleach under heat stress.", by = me)
+        K.create_project!(kb, "Surveys"; key = "SV", by = me)
+        K.set_project_focus_area!(kb, "BL", "Thermal tolerance", "How much heat corals bear."; by = me)
+        add_papers!(kb, ["2609.00001", "2609.00002"])
+        K.library_add!(kb, "BL", "2609.00002"; why = "Heat-stress experiments.", by = me)
+        c = K.classify!(kb, "2609.00001"; summarizer = "stand-in")
+        # Each project is judged with its brief and the papers it works from.
+        prompt = only(prompts)
+        @test occursin("[BL] The project Bleaching (BL).", prompt) && occursin("- Thermal tolerance: How much heat", prompt)
+        @test occursin("(why it matters to the project: Heat-stress experiments.)", prompt) && occursin("[SV] The project Surveys (SV).", prompt)
+        # The ratings are kept apart from the classification, each with the brief it was judged against;
+        # a paper central to a project is in its library at once.
+        @test !haskey(c, "projects") && !haskey(K.classification(kb, "2609.00001"), "projects")
+        rated = Dict(String(r.key) => (Int(r.relevance), String(r.note), String(r.basis)) for r in
+                     K.query(kb, """SELECT p.key, r.relevance, r.note, r.basis FROM project_relevance r JOIN projects p ON p.id = r.project_id
+                                    WHERE r.doc_id = '2609.00001'"""))
+        @test rated["BL"] == (3, "Sets the bleaching threshold the project tests.", K.project_basis(kb, "BL"))
+        @test rated["SV"][1] == 1 && length(rated) == 2
+        @test [(x.target, x.added_by) for x in K.library(kb, "BL")] == [("2609.00002", "Ada"), ("2609.00001", K.LIBRARY_JUDGE)]
+        @test isempty(K.library(kb, "SV"))
+        # The library and the paper's page show the ratings; a changed brief leaves them out of date.
+        judged = last(K.library(kb, "BL"))
+        @test judged.rating == (; relevance = 3, note = "Sets the bleaching threshold the project tests.", current = true)
+        @test first(K.library(kb, "BL")).rating === nothing
+        @test occursin("[included by the judge]: Sets the bleaching threshold the project tests. · rated central for the project",
+                       K.format_library(kb, "BL"))
+        @test K.project_ratings(kb, "2609.00001") == Dict("BL" => judged.rating, "SV" => (; relevance = 1, note = "Not a survey method.", current = true))
+        K.set_project_focus_area!(kb, "BL", "Recovery", "How reefs come back after bleaching."; by = me)
+        @test !last(K.library(kb, "BL")).rating.current && !K.project_ratings(kb, "2609.00001")["BL"].current
+        # Judging the project rates again its library's papers judged against another brief, or not judged.
+        @test K.judge_project!(kb, "BL") == (; rated = 2, included = 0)
+        prompt = last(prompts)
+        @test occursin("- Recovery: How reefs come back", prompt) && occursin("[2609.00002]", prompt) && occursin("[2609.00001]", prompt)
+        @test [(x.target, x.rating) for x in K.library(kb, "BL")] ==
+              [("2609.00002", (; relevance = 3, note = "The project's heat-stress experiments.", current = true)),
+               ("2609.00001", (; relevance = 2, note = "Thresholds that recovery starts from.", current = true))]
+        n = length(prompts)
+        @test K.judge_project!(kb, "BL") == (; rated = 0, included = 0) && length(prompts) == n     # nothing out of date, nothing asked
+        # Past the number judged at once, the projects holding the paper go first.
+        K.PROJECTS_JUDGED[] = 1
+        try
+            @test [x.key for x in K.projects_to_judge(kb, "2609.00002")] == ["BL"]
+        finally
+            K.PROJECTS_JUDGED[] = 8
+        end
+        # A document not open to every reader is judged for no project.
+        K.execute!(kb, "UPDATE papers SET access = 'projects' WHERE doc_id = '2609.00002'")
+        @test isempty(K.projects_to_judge(kb, "2609.00002"))
+        close(kb)
+    finally
+        close(server)
+    end
 end
 
 @zset "zotero" begin

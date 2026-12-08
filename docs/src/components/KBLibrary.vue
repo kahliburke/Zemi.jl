@@ -1,7 +1,8 @@
 <!--
   A project's library, opened from its board: the papers, notebooks and codebases it works from, each
   with why it matters and the tasks and findings that cite it. What an agent proposed waits at the top
-  for a person to keep it. Items are added as they are mentioned anywhere (`@arXiv:…`, `@doc-…`, a
+  for a person to keep it. What the judge rated related or central for the project is in it at once,
+  and papers show the judge's rating, the most relevant first; one taken out is not included again. Items are added as they are mentioned anywhere (`@arXiv:…`, `@doc-…`, a
   notebook, `code-…`, a repository's address).
 -->
 <script setup lang="ts">
@@ -22,7 +23,14 @@ const emit = defineEmits<{ close: []; open: [ref: string] }>()
 
 type Kind = 'paper' | 'notebook' | 'codebase'
 type Item = { id: number; kind: Kind; target: string; label: string; why: string; status: string;
-              added_by: string; by_agent: boolean; added_at: string; tasks: string[]; findings: string[] }
+              added_by: string; by_agent: boolean; added_at: string; tasks: string[]; findings: string[]
+              rating: { relevance: number; note: string; current: boolean } | null }
+const LEVEL = ['unrelated', 'peripheral', 'related', 'central']
+// What the judge included it as (see include_in_library! in src/project_research.jl).
+const byJudge = (x: Item) => x.by_agent && x.added_by === 'judge'
+const adder = (x: Item) => byJudge(x) ? 'Included by the judge' : x.added_by
+// Papers the judge rated most relevant first; the rest as they were added.
+const byRating = (xs: Item[]) => [...xs].sort((a, b) => (b.rating?.relevance ?? -1) - (a.rating?.relevance ?? -1))
 const items = ref<Item[] | null>(null)
 const error = ref('')
 const sending = ref(false)
@@ -69,7 +77,7 @@ const matches = (x: Item) => {
 const proposed = computed(() => only.value && only.value !== 'proposed' ? [] : all.value.filter(x => x.status === 'proposed' && matches(x)))
 const groups = computed(() => only.value === 'proposed' ? [] :
   KINDS.filter(k => !only.value || k.kind === only.value)
-       .map(k => ({ ...k, items: all.value.filter(x => x.kind === k.kind && x.status !== 'proposed' && matches(x)) }))
+       .map(k => ({ ...k, items: byRating(all.value.filter(x => x.kind === k.kind && x.status !== 'proposed' && matches(x))) }))
        .filter(g => g.items.length))
 const empty = computed(() => !proposed.value.length && !groups.value.length)
 </script>
@@ -165,8 +173,12 @@ const empty = computed(() => !proposed.value.length && !groups.value.length)
               </div>
               <p v-if="x.why" class="kbl-why">{{ x.why }}</p>
               <p v-else class="kbl-why kb-dim kbl-dim">No note on why yet.</p>
+              <p v-if="x.rating" class="kbl-rating" :class="{ stale: !x.rating.current }"
+                 :title="x.rating.current ? '' : 'Judged before the project\'s brief changed'">
+                <span class="kbl-level" :class="`r${x.rating.relevance}`">{{ LEVEL[x.rating.relevance] }}</span>
+                <template v-if="x.rating.note && x.rating.note !== x.why">{{ x.rating.note }}</template></p>
               <footer class="kbl-card-foot">
-                <span v-if="x.added_by">{{ x.added_by }}<template v-if="x.added_at"> · {{ day(x.added_at) }}</template></span>
+                <span v-if="x.added_by">{{ adder(x) }}<template v-if="x.added_at"> · {{ day(x.added_at) }}</template></span>
                 <span v-else>Linked to the project</span>
                 <span class="kbl-spacer"></span>
                 <span v-if="x.tasks.length || x.findings.length" class="kbl-cited">
@@ -254,6 +266,12 @@ const empty = computed(() => !proposed.value.length && !groups.value.length)
 .kbl-id { font-family: var(--vp-font-family-mono); font-size: 0.72rem; font-weight: 400; color: var(--vp-c-text-3); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .kbl-why { margin: 0; font-size: 0.86rem; line-height: 1.45; color: var(--vp-c-text-1); }
 .kbl-why.kbl-dim { font-style: italic; color: var(--vp-c-text-3); }
+.kbl-rating { margin: 0; font-size: 0.8rem; line-height: 1.4; color: var(--vp-c-text-2); }
+.kbl-rating.stale { font-style: italic; opacity: 0.7; }
+.kbl-level { display: inline-block; margin-right: 0.35rem; padding: 0 0.4rem; border-radius: 5px; font-size: 0.7rem; font-weight: 600;
+  letter-spacing: 0.03em; text-transform: uppercase; background: var(--vp-c-default-soft); color: var(--vp-c-text-2); }
+.kbl-level.r3 { background: var(--vp-c-brand-soft); color: var(--vp-c-brand-1); }
+.kbl-level.r2 { background: var(--vp-c-green-soft, rgba(63, 182, 124, 0.14)); color: var(--vp-c-green-1, #3fb67c); }
 .kbl-card-foot { display: flex; align-items: center; flex-wrap: wrap; gap: 0.35rem; margin-top: auto; padding-top: 0.4rem;
   border-top: 1px dashed var(--vp-c-divider); font-size: 0.75rem; color: var(--vp-c-text-3); }
 .kbl-cited { display: inline-flex; flex-wrap: wrap; gap: 0.25rem; }

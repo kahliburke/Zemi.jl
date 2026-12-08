@@ -93,14 +93,18 @@ end
 
 Project `key`'s library: its codebase first, then its items, kept before proposed, papers, notebooks
 and codebases, each `(; id, kind, target, label, why, status, added_by, by_agent, added_at, tasks,
-findings)`, `tasks` and `findings` the references of the project's tasks that link to it and of its
-findings that rest on it. The codebase linked to the project has id 0. A document `caller` may not
+findings, rating)`, `tasks` and `findings` the references of the project's tasks that link to it and of its
+findings that rest on it, `rating` the judge's for the project (`(; relevance, note, current)`,
+`current` whether it was judged against the project's brief as it is now) or `nothing`. The codebase linked to the project has id 0. A document `caller` may not
 see (see [`document_visible`](@ref)) is left out.
 """
 function library(kb::KB, key::AbstractString; caller::Caller = local_caller(kb))
     pid = project_id(kb, key)
-    items = query(kb, """SELECT * FROM library WHERE project_id = ?
-                         ORDER BY status = 'proposed', CASE kind WHEN 'paper' THEN 0 WHEN 'notebook' THEN 1 ELSE 2 END, added_at""", (pid,))
+    items = query(kb, """SELECT l.*, r.relevance, r.note AS rating_note, r.basis FROM library l
+                         LEFT JOIN project_relevance r ON r.project_id = l.project_id AND r.doc_id = l.target AND l.kind = 'paper'
+                         WHERE l.project_id = ?
+                         ORDER BY l.status = 'proposed', CASE l.kind WHEN 'paper' THEN 0 WHEN 'notebook' THEN 1 ELSE 2 END, l.added_at""", (pid,))
+    basis = project_basis(kb, key)
     # What cites each source, and the documents' titles, each in one query for the whole library.
     citing(sql) = (d = Dict{Tuple{String,String},Vector{String}}();
                    for r in query(kb, sql, (pid,)); push!(get!(Vector{String}, d, (String(r.kind), String(r.target))), String(r.ref)); end; d)
@@ -120,7 +124,8 @@ function library(kb::KB, key::AbstractString; caller::Caller = local_caller(kb))
     out = NamedTuple[]
     for c in code
         push!(out, (; id = 0, kind = "codebase", target = c, label = label("codebase", c), why = "One of the project's codebases",
-                      status = "kept", added_by = "", by_agent = false, added_at = "", tasks = String[], findings = String[]))
+                      status = "kept", added_by = "", by_agent = false, added_at = "", tasks = String[], findings = String[],
+                      rating = nothing))
     end
     for r in items
         kind, target = String(r.kind), String(r.target)
@@ -129,7 +134,9 @@ function library(kb::KB, key::AbstractString; caller::Caller = local_caller(kb))
         push!(out, (; id = Int(r.id), kind, target, label = label(kind, target),
                       why = String(r.why), status = String(r.status), added_by = String(r.added_by), by_agent = r.by_agent == 1,
                       added_at = String(r.added_at), tasks = get(tasks, (kind, target), String[]),
-                      findings = get(findings, (kind, target), String[])))
+                      findings = get(findings, (kind, target), String[]),
+                      rating = ismissing(r.relevance) ? nothing :
+                               (; relevance = Int(r.relevance), note = String(r.rating_note), current = r.basis == basis)))
     end
     return out
 end
@@ -176,7 +183,10 @@ function format_library(kb::KB, key::AbstractString; caller::Caller = local_call
         name = x.kind == "paper" ? cited_as(x.target) : x.target
         print(io, "- ", library_noun(x), " ", name, x.label == x.target || isempty(x.label) ? "" : " ($(x.label))")
         x.status == "proposed" && print(io, " [proposed by $(x.added_by)]")
+        x.by_agent && x.added_by == LIBRARY_JUDGE && print(io, " [included by the judge]")
         isempty(x.why) || print(io, ": ", x.why)
+        x.rating === nothing || print(io, " · rated $(RELEVANCE[x.rating.relevance+1]) for the project",
+                                      x.rating.current ? "" : " (before its brief changed)")
         cites = [x.tasks; x.findings]
         isempty(cites) || print(io, " · cited by ", join(cites, ", "))
         x.id > 0 && print(io, " · item $(x.id)")

@@ -234,7 +234,7 @@ end
 tool!("similar", similar_tool; need = "read")
 
 """
-    ingest(papers::String; wait::Bool=false) -> String
+    ingest(papers::String; wait::Bool=false, project::String="", why::String="") -> String
 
 Add papers to the knowledge base and process them: arXiv metadata, PDF download, parsing,
 chunking and embedding in every layer. `papers` is a comma- or space-separated list of arXiv
@@ -250,20 +250,25 @@ are also ingested each night when their files changed, so this is needed only to
 read sooner.
 
 By default runs as a background job and returns its id; poll it with `job_status`. With
-`wait=true`, runs in the call and returns the result (use for a few papers only).
+`wait=true`, runs in the call and returns the result (use for a few papers only). With `project`,
+those read are proposed for that project's library, with `why` they matter there.
 """
-function ingest_tool(papers::String; wait::Bool = false)::String
+function ingest_tool(papers::String; wait::Bool = false, project::String = "", why::String = "")::String
     ids = split_list(papers)
     isempty(ids) && return "⛔ No papers given."
+    isempty(strip(project)) || tool_needs(project, CONTRIBUTE)
+    by, caller = tool_actor(), tool_caller()
+    shelve(results) = shelve_for_tool(project, [r.id for r in results if r.ok]; why, by, caller)
     if wait
         results = ingest!(kb(), ids; progress = tool_progress)
-        return format_ingest(results)
+        return format_ingest(results) * shelve(results)
     end
     # A DOI's document is known once it is looked up, and is noted as the job's then.
     known = [normalize_id(s) for s in ids if work_doi(s) === nothing]
     job = start_job("ingest $(length(ids)) paper(s)"; ids = known, changes = changes_stamp(kb().config)) do job
         results = ingest!(kb(), ids; progress = msg -> report!(job, msg), cancelled = () -> cancelled(job))
         foreach(r -> r.id in job.ids || push!(job.ids, r.id), results)
+        shelve(results)
         results
     end
     return "Started job $(job.id) to ingest $(length(ids)) paper(s). Poll `job_status(job_id=\"$(job.id)\")`."
@@ -271,21 +276,36 @@ end
 tool!("ingest", ingest_tool; need = "paper.add", timeout_ms = 1_800_000)
 
 """
-    add_pdf(path::String; title::String="", authors::String="", added_by::String="", ingest::Bool=true) -> String
+    add_pdf(path::String; title::String="", authors::String="", added_by::String="", ingest::Bool=true,
+            project::String="", why::String="") -> String
 
 Add a paper that is not on arXiv from a PDF file on this machine, and (unless `ingest=false`)
 process it like any other: parse, summarize, embed. Returns its id (`doc-…`, from the file's
 contents, so the same file is never added twice). `title` and the abstract default to what
-the PDF shows; `authors` is comma-separated; `added_by` records who added it.
+the PDF shows; `authors` is comma-separated; `added_by` records who added it. With `project`, it is
+proposed for that project's library, with `why` it matters there.
 """
 function add_pdf_tool(path::String; title::String = "", authors::String = "", added_by::String = "",
-                      ingest::Bool = true)::String
+                      ingest::Bool = true, project::String = "", why::String = "")::String
     k = kb()
+    isempty(strip(project)) || tool_needs(project, CONTRIBUTE)
     id = add_pdf!(k, expand_home(path); title = isempty(title) ? nothing : title,
         authors = String.(filter(!isempty, strip.(split(authors, ',')))),
         added_by = isempty(added_by) ? nothing : added_by)
-    ingest || return "Added $id. Process it with `ingest(papers=\"$id\")`."
-    return "Added $id.\n" * format_ingest(ingest!(k, [id]; progress = tool_progress))
+    shelved = shelve_for_tool(project, [id]; why)
+    ingest || return "Added $id.$shelved Process it with `ingest(papers=\"$id\")`."
+    return "Added $id.$shelved\n" * format_ingest(ingest!(k, [id]; progress = tool_progress))
+end
+
+"""
+Put the documents `ids` an agent added in project `project`'s library (none when it is empty), with
+`why` they matter there, and say so for the tool's reply.
+"""
+function shelve_for_tool(project::AbstractString, ids; why::AbstractString = "", by::Actor = tool_actor(),
+                         caller::Caller = tool_caller())
+    isempty(strip(project)) && return ""
+    foreach(id -> library_add!(kb(), project, "@" * id; why, by, caller), ids)
+    return " Proposed for $(uppercase(strip(project)))'s library."
 end
 tool!("add_pdf", add_pdf_tool; need = nothing, timeout_ms = 1_800_000)
 
