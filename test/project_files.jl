@@ -164,7 +164,7 @@ end
     add_papers!(kb, ["2609.00001"])
     @test first(post(bea, "/api/projects/AA/library", Dict("source" => "@[2609.00001](paper:2609.00001)"))) == 404
     status, body = post(ada, "/api/projects/AA/library", Dict("source" => "@[2609.00001](paper:2609.00001)", "why" => "Its method."))
-    @test status == 200 && only(JSON.parse(body))["status"] == "kept"
+    @test status == 200 && !only(JSON.parse(body))["by_agent"]
     holding(uid) = Dict(p["key"] => p["library"] for p in JSON.parse(last(send(uid, "GET", "/api/projects?kind=paper&target=2609.00001")))["projects"])
     @test holding(ada)["AA"]["why"] == "Its method." && holding(ada)["BB"] === nothing
     @test !haskey(holding(bea), "AA")

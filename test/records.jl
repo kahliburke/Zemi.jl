@@ -146,7 +146,7 @@ end
         p = K.paper_row(kb, id)
         @test p.kind == "resource" && p.title == "Copernicus DEM GLO-30" && p.doi == "10.5270/esa-c5d3d65" && p.abstract == "Data set, CC BY 4.0"
         @test only(K.mentions(kb, id)).source == "zotero" && only(K.mentions(kb, id)).url == "https://example.org/dem"
-        @test [(x.target, x.status) for x in K.library(kb, "WE")] == [(id, "kept")]
+        @test [x.target for x in K.library(kb, "WE")] == [id]
 
         # Read, it is one section of what it says about itself, searchable; it is not summarized or classified.
         @test only(K.query(kb, "SELECT title FROM sections WHERE paper_id = ?", (p.id,))).title == "Copernicus DEM GLO-30"
