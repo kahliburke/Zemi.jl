@@ -780,7 +780,8 @@ picks up where a failure stopped. With `classify`, each document read is then cl
 [`classify!`](@ref)) unless the configured summarizer has classified it already, where this machine
 can classify; a classification that fails is a warning on the document, whose reading stands.
 `progress` receives a one-line status message per step, and `on_read` the id of each paper as soon
-as it is read. Returns one named tuple per paper with what happened, including any error.
+as it is read. Returns one named tuple per paper with what happened, including any error. The papers
+are noted as changed as it ends (see [`documents_changed!`](@ref)).
 """
 function ingest!(kb::KB, ids::AbstractVector{<:AbstractString};
                  layers::AbstractVector{Layer} = ingest_layers(kb.config), force_parse::Bool = false, classify::Bool = true,
@@ -796,6 +797,17 @@ function ingest!(kb::KB, ids::AbstractVector{<:AbstractString};
             return attempt
         end
     end
+    # The site served writes the documents' pages again however the reading ends, read in a job or
+    # in a tool call, chat or notebook.
+    try
+        return read_papers!(kb, ids, attempts; layers, force_parse, classify, progress, cancelled, on_read)
+    finally
+        isempty(ids) || documents_changed!(kb.config, ids)
+    end
+end
+
+"The reading [`ingest!`](@ref) does, of the recorded papers `ids`, each with its attempt in the history."
+function read_papers!(kb::KB, ids, attempts; layers, force_parse, classify, progress, cancelled, on_read)
     progress("Fetching metadata for $(length(ids)) paper(s)")
     # arXiv not answering leaves each paper without its record to fail on its own, not the batch:
     # uploads and codebases need none.

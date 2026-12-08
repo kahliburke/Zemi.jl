@@ -25,6 +25,8 @@
 - Trying a model that times out names the timeout it hit.
 - An MCP client that registers addresses elsewhere beside one on this machine, as VS Code does, is
   registered with the ones on this machine, and signs in on whichever port it listens on.
+- A paper read outside a job (a PDF added by an agent, a paper read for the tutor, the paper of the
+  day or a notebook) has its page on the site served once it is read.
 
 ## 0.6.1 (2026-12-04)
 

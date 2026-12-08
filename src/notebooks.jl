@@ -221,8 +221,7 @@ function add_notebook!(kb::KB, id::AbstractString, text::AbstractString; name::A
     title = isempty(strip(title)) ? notebook_title(file) : strip(title)
     execute!(kb, """INSERT INTO notebooks (doc_id, path, kind, title, status, added_by, started_at, done_at)
                     VALUES (?, ?, 'upload', ?, 'done', ?, ?, ?)""", (id, rel, title, added_by, now_iso(), now_iso()))
-    note_changes!([id])
-    touch(changes_stamp(kb.config))
+    documents_changed!(kb.config, [id])
     return rel
 end
 

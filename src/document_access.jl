@@ -209,9 +209,7 @@ function set_document_access!(kb::KB, id::AbstractString, access::AbstractString
     holder === nothing || hold_document!(kb, id, holder)
     access == "private" && isempty(document_holders(kb, id)) && error("A private document is held for someone: give its holder")
     execute!(kb, "UPDATE papers SET access = ? WHERE doc_id = ?", (access, id))
-    note_changes!([id])
-    mkpath(kb.config.data_dir)
-    touch(changes_stamp(kb.config))
+    documents_changed!(kb.config, [id])
     return access
 end
 

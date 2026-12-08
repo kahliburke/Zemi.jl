@@ -338,8 +338,12 @@ end
         @test startswith(id, "doc-") && add_pdf!(kb, pdf) == id    # the same file is the same paper
         p = K.paper_row(kb, id)
         @test p.title == "A Test Paper Title" && startswith(p.abstract, "We check")
+        K.take_changes!()
+        rm(K.changes_stamp(kb.config); force = true)
         r = only(ingest!(kb, [id]))
         @test r.ok && r.parsed
+        # Read outside a job too, it is written into the site served.
+        @test isfile(K.changes_stamp(kb.config)) && id in K.take_changes!()
         @test only(mentions(kb, id)).author == "Ada"
         # Described with a date but without arXiv's other metadata, and without an arXiv link.
         K.execute!(kb, """UPDATE papers SET published = '2026-09-01', updated = NULL, primary_category = NULL,

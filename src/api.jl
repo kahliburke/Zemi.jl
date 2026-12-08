@@ -313,8 +313,7 @@ route!("POST", "/api/author-orcid"; need = "paper.manage") do c
         execute!(c.kb, "UPDATE papers SET author_orcids = ? WHERE doc_id = ?", (stored_orcids(names, ids; curated = union(record.curated, [slot])), id))
         audit!(c.kb, c.caller, "paper.author_orcid"; target = id, detail = Dict("position" => slot, "orcid" => uri))
     end
-    note_changes!([id])
-    touch(changes_stamp(c.kb.config))
+    documents_changed!(c.kb.config, [id])
     (; orcid = uri)
 end
 

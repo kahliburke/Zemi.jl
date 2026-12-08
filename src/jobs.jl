@@ -93,6 +93,24 @@ note_changes!(ids) = lock(CHANGED_LOCK) do
     return
 end
 
+"""
+    documents_changed!(config, ids)
+
+Note that the documents `ids` changed (see [`note_changes!`](@ref)) and move the changes stamp, so the
+site served writes their pages again (see [`changes_stamp`](@ref)). Work run as a job with `changes`
+does this as it ends; anything else that changes documents calls it.
+"""
+function documents_changed!(c::Config, ids)
+    note_changes!(ids)
+    try
+        mkpath(c.data_dir)
+        touch(changes_stamp(c))
+    catch e
+        @warn "Could not mark the documents changed" exception = e
+    end
+    return
+end
+
 "The documents noted as changed since the last take (see [`note_changes!`](@ref)), or `nothing` when a change named none."
 take_changes!() = lock(CHANGED_LOCK) do
     c = CHANGED[]
