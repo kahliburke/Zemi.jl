@@ -287,6 +287,19 @@ A library is read by what is in it: [PDFs](#PDFs) as documents, [Obsidian vaults
 as notes, and [bibliographies](#Bibliographies) (`.bib` files) entry by entry, each entry as the
 document it names.
 
+### Reading feeds
+
+In **Your library → Reading feeds**, paste a public RSS or Atom URL and select
+**Follow**. The first check is normally within five minutes. Each subscription
+is then checked hourly while the service runs. The feed list shows its last check
+and whether it succeeded.
+
+Open **Documents → Mine** to read the entries. Each is a private record with the
+publisher's title, link and summary when available. Choose **Contribute** on a
+record to give the group a copy, or **Share** to change who can see your version.
+Following a feed uses no group paper-watch reading slots. Unfollowing stops
+updates and keeps the records already in your library.
+
 ### Syncing a folder
 
 `zemi connect` keeps a folder on your machine in step with your library: an Obsidian vault, a
