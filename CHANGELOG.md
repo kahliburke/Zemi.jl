@@ -13,6 +13,9 @@
 
 ### Changes
 
+- Shared services can give another Zemi instance read access to a project's kept files over
+  HTTPS. `zemi verify-project-files` compares the names and original bytes on both instances.
+
 - **Tools a notebook offers**: a function a hosted project's notebook declares with `@agent_tool` is
   served as `<project>_<name>`, run in its notebook on the project's server, to the people who reach
   the project as far as it asks (`access = :view`, or contributors by default), over `/mcp` and to

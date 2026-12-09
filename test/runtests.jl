@@ -213,7 +213,7 @@ nomeaning(kb, text) = Tuple{Int,String}[]
 # before its first test ran, which takes many minutes.
 const AREAS = ["documents", "ingest", "library", "records", "codebases", "search", "explore", "agents",
                "dataset", "projects", "tasks", "task_notes", "task_search", "task_commits", "milestones",
-               "findings", "project_files", "project_api", "agent_tools", "schema",
+               "findings", "project_files", "project_stream", "project_api", "agent_tools", "schema",
                "service", "site", "backups", "running", "collab", "integration"]
 @testset "Zemi" begin
     for area in AREAS

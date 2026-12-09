@@ -616,3 +616,39 @@ there or paste an existing `media/<hash>/<name>` reference from that project and
 project**. This also works for attachments uploaded before the list was available. An agent can
 upload directly to the list by giving `media_upload` the project key. The file stays on the
 project even when no note links to it.
+
+## Comparing project files across instances
+
+A shared Zemi service can serve the files people explicitly kept on a project directly to
+another Zemi instance over HTTPS. On the receiving instance, run the following command against
+a project with the same key. Supply the source grant through the environment variable
+`ZEMI_PROJECT_READ_TOKEN`. The command exits successfully when both inventories and the bytes
+of every file match. An empty project on either side is a valid inventory.
+
+```sh
+zemi verify-project-files https://source.example.org LAKE
+```
+
+A signed-in project owner or administrator with maintainer access can use the following API.
+For browser writes, send the usual `X-Zemi: 1` header and the session cookie.
+
+| Method | Path | Result |
+| --- | --- | --- |
+| POST | `/api/projects/LAKE/stream-grants` | Issue a 90-day grant. The response includes its ID and its secret once. |
+| GET | `/api/projects/LAKE/stream-grants` | List grant IDs and expiry dates. |
+| POST | `/api/projects/LAKE/stream-grants/<id>/revoke` | Stop future reads with this grant. |
+
+The scope is `project:LAKE:read`. Authorization checks the project and the issuing person's
+current access on every read. Send the grant as an HTTP Bearer token to these two endpoints
+on the source origin. The receiving instance initiates the connection. When using an
+authenticating reverse proxy, route these specific GET endpoints to Zemi over HTTPS so Zemi can
+validate the grant. Keep the grant-management routes behind the usual login.
+
+| GET endpoint | Response |
+| --- | --- |
+| `/federation/v1/projects/LAKE/files` | JSON inventory with `kind: "project-files"`, `format: 1`, `project`, and `files`. Each entry contains the project-local name, SHA-256 hash and byte size. |
+| `/federation/v1/projects/LAKE/objects/<sha256>` | Original bytes of a file in that project's inventory. Several names can refer to these same bytes. |
+
+The inventory covers the board's **Project files** section. Tasks, note attachments, findings
+and library state need a project bundle before a whole project can be imported. Anyone who
+has already downloaded a file can retain that copy after its grant expires or is revoked.
