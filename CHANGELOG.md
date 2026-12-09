@@ -1,9 +1,11 @@
 # Changelog
 
-## Unreleased
+## 0.7.0
 
 ### Breaking
 
+- The database moves from schema 40 to 42 on first start, keeping a snapshot first
+  (`data.backups/kept/before-schema-42`); 0.6 cannot read it afterwards.
 - The notebook tools for hosted projects are the hub's own: `notebook_read`, `notebook_add_cell` and
   the rest are replaced by Slate's tools as the hub describes them, `slate_read`, `slate_add_cell`, …,
   each taking the project. Agents also get `slate_eval`, `slate_check_eval`, `slate_pkg`,
