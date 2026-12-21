@@ -181,7 +181,8 @@ const FETCH_LOCK = ReentrantLock()
     fetch_codebase!(kb, id) -> Bool
 
 Bring the service's clone of codebase `id` up to date with its repository, cloning it the first
-time: every branch and tag, and the files of the default branch checked out. On failure, the reason
+time: every branch and tag, and the files of the default branch checked out. A clone that already
+has what the repository has is not fetched (see [`clone_current`](@ref)). On failure, the reason
 is kept for the status (see [`codebase_problem`](@ref)) and `false` returned.
 """
 function fetch_codebase!(kb::KB, id::AbstractString)
@@ -196,6 +197,7 @@ function fetch_codebase!(kb::KB, id::AbstractString)
             access = repository_access(kb.config, remote)
             try
                 if isdir(joinpath(dir, ".git"))
+                    clone_current(access.env, dir) && (delete!(FETCH_PROBLEMS, id); return true)
                     git!(access.env, `-C $dir fetch --quiet --prune --tags origin`)
                     # origin/HEAD is set when cloning; a default branch renamed since would leave it dangling.
                     git!(access.env, `-C $dir remote set-head origin --auto`)
@@ -238,20 +240,45 @@ function fetch_codebases!(kb::KB)
     return count(id -> fetch_codebase!(kb, id), filter(id -> codebase_dir(kb, id) == clone_dir(kb.config, id), ids))
 end
 
+"""
+Git as the service runs it. Since Git 2.47 a fetch ends by starting maintenance detached from it,
+even when none is due; detached, it outlives its parent and is left to the process at the root of
+the process tree, which in a container may be the service, and the service does not reap it. Kept
+in the foreground, the command that starts maintenance waits for it.
+"""
+const GIT = `git -c maintenance.autoDetach=false -c gc.autoDetach=false`
+
 "What git prints for `args` run in the repository at `root`; an error gives what git said."
 function git_read(root::AbstractString, args::Cmd)
     out, err = IOBuffer(), IOBuffer()
-    ok = success(pipeline(`git -C $root $args`; stdout = out, stderr = err))
+    ok = success(pipeline(`$GIT -C $root $args`; stdout = out, stderr = err))
     ok || error("git in $root: ", strip(String(take!(err))))
     return String(take!(out))
 end
 
-"Run git with `env` added to its environment, never asking for a password; an error gives what git said."
-function git!(env::AbstractDict, args::Cmd)
-    err = IOBuffer()
-    ok = success(pipeline(addenv(`git $args`, "GIT_TERMINAL_PROMPT" => "0", env...); stdout = devnull, stderr = err))
+"What git prints for `args`, run with `env` added to its environment, never asking for a password; an error gives what git said."
+function git_output(env::AbstractDict, args::Cmd)
+    out, err = IOBuffer(), IOBuffer()
+    ok = success(pipeline(addenv(`$GIT $args`, "GIT_TERMINAL_PROMPT" => "0", env...); stdout = out, stderr = err))
     ok || error(strip(String(take!(err))))
-    return nothing
+    return String(take!(out))
+end
+
+"Run git with `env` added to its environment (see [`git_output`](@ref))."
+git!(env::AbstractDict, args::Cmd) = (git_output(env, args); nothing)
+
+"""
+Whether the clone at `dir` has every branch and tag its `origin` has, at the same commits, so a
+fetch would bring nothing: asked of the repository with one `ls-remote`, which starts no
+maintenance and costs the repository less than a fetch.
+"""
+function clone_current(env::AbstractDict, dir::AbstractString)
+    # origin/HEAD, which names the default branch, is no branch of the repository's.
+    tips(text) = Set(l for l in split(text, '\n'; keepempty = false) if occursin(r"\trefs/(heads|tags)/", l) && !endswith(l, "\trefs/heads/HEAD"))
+    there = tips(git_output(env, `-C $dir ls-remote --refs origin`))
+    here = tips(replace(git_read(dir, `for-each-ref "--format=%(objectname)%09%(refname)" refs/remotes/origin refs/tags`),
+                        "\trefs/remotes/origin/" => "\trefs/heads/"))
+    return there == here
 end
 
 """
@@ -263,6 +290,54 @@ function codebase_problem(kb::KB, id::AbstractString)
     !ismissing(r.source_path) && codebase_dir(kb, id) == r.source_path && return "its directory $(r.source_path) is gone"
     ismissing(r.remote) && return "no repository is recorded for it: link one with `project_codebase`"
     return get(FETCH_PROBLEMS, id, "it is not fetched from $(r.remote) yet")
+end
+
+# ── Push events ──────────────────────────────────────────────────────────────────────────────────
+
+"The codebases a push named, for [`follow_commits`](@ref) to fetch at once."
+const PUSHED = LockedDict{String,Bool}()
+
+"The codebases pushed to since this was last asked, forgotten as they are given."
+take_pushed!() = @lock PUSHED.lock (ids = collect(keys(PUSHED.dict)); empty!(PUSHED.dict); ids)
+
+"The codebases read from the service's clone of GitHub repository `full_name` (`owner/repo`)."
+function repository_codebases(kb::KB, full_name::AbstractString)
+    isempty(full_name) && return String[]
+    remote = lowercase("https://github.com/$full_name.git")
+    ids = [String(r.doc_id) for r in query(kb, "SELECT doc_id FROM papers WHERE $(kind_in(CODEBASE)) AND lower(remote) = ?", (remote,))]
+    return filter(id -> codebase_dir(kb, id) == clone_dir(kb.config, id), ids)
+end
+
+"Whether strings `a` and `b` are the same, in a time that does not say how much of them is."
+same_secret(a::AbstractString, b::AbstractString) =
+    ncodeunits(a) == ncodeunits(b) && reduce(|, (x ⊻ y for (x, y) in zip(codeunits(a), codeunits(b))); init = 0x00) == 0x00
+
+"""
+    github_push_response(kb, req) -> HTTP.Response
+
+Answer GitHub's delivery of a repository's events to `/hooks/github`, from a webhook of the
+repository's or the GitHub App's, signed with `[shared] github_webhook_secret`. A push, or a branch
+or tag made or deleted, has the codebases read from the repository's clone fetched and their commits
+read at once (see [`follow_commits`](@ref)); other events are acknowledged and left. Without a
+secret configured there is no such address.
+"""
+function github_push_response(kb::KB, req::HTTP.Request)
+    spec = kb.config.shared.github_webhook_secret
+    isempty(spec) && return HTTP.Response(404)
+    req.method == "POST" || return HTTP.Response(405)
+    secret = resolve_key(spec, "[shared] github_webhook_secret")
+    signed = "sha256=" * bytes2hex(hmac_sha256(Vector{UInt8}(codeunits(secret)), req.body))
+    same_secret(HTTP.header(req, "X-Hub-Signature-256", ""), signed) ||
+        return json_response(Dict("error" => "Not signed with the webhook's secret"); status = 401)
+    event = HTTP.header(req, "X-GitHub-Event", "")
+    event == "ping" && return json_response(Dict("ok" => true))
+    event in ("push", "create", "delete") || return HTTP.Response(204)
+    payload = try JSON.parse(String(copy(req.body))) catch; nothing end
+    payload isa AbstractDict || return json_response(Dict("error" => "The webhook's content type must be application/json"); status = 400)
+    repo = get(something(get(payload, "repository", nothing), Dict()), "full_name", "")
+    ids = repository_codebases(kb, repo isa AbstractString ? repo : "")
+    foreach(id -> PUSHED[id] = true, ids)
+    return json_response(Dict("fetching" => ids); status = 202)
 end
 
 # ── GitHub App ───────────────────────────────────────────────────────────────────────────────────

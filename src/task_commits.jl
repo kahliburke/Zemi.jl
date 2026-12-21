@@ -163,16 +163,26 @@ read_all_commits!(kb::KB) =
     follow_commits(kb; every = 30)
 
 For a running service: read the linked codebases' commits now and every `every` seconds, for as long
-as the process runs, in shared mode fetching each codebase's repository first, and then mark the
-findings whose evidence changed (see [`check_findings!`](@ref)). It lists the projects'
+as the process runs, and then mark the findings whose evidence changed (see
+[`check_findings!`](@ref)). The clones codebases are read from are fetched first, all of them every
+`[shared] fetch_every` seconds, and between those the ones a push was reported for (see
+[`github_push_response`](@ref)), which also starts a reading at once. It lists the projects'
 organizations and the knowledge base's again once a day, for their new repositories (see
 [`list_code_orgs!`](@ref)). In shared mode it then starts the nightly ingest when it is due (see
 [`nightly_ingest!`](@ref)), from the repositories just fetched. A failure is logged once and tried
 again next time.
 """
 function follow_commits(kb::KB; every::Real = 30)
-    every!("Reading commits for tasks"; seconds = every) do
-        fetch_codebases!(kb)               # the clones of the repositories codebases are read from, first
+    fetched = Ref(-Inf)
+    every!("Reading commits for tasks"; seconds = every, wake = () -> length(PUSHED) > 0) do
+        # The clones of the repositories codebases are read from, first.
+        if time() - fetched[] >= kb.config.shared.fetch_every
+            fetched[] = time()
+            take_pushed!()
+            fetch_codebases!(kb)
+        else
+            foreach(id -> fetch_codebase!(kb, id), take_pushed!())
+        end
         read_all_commits!(kb)
         check_findings!(kb)                # with the code read, what changed under findings
         list_code_orgs!(kb)

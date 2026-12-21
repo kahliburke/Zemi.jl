@@ -22,7 +22,7 @@ ARG JULIA_VERSION=1.13.3
 ARG TARGETARCH
 ENV DEBIAN_FRONTEND=noninteractive
 RUN apt-get update -qq \
- && apt-get install -y -qq --no-install-recommends ca-certificates curl git openssl socat poppler-utils >/dev/null \
+ && apt-get install -y -qq --no-install-recommends ca-certificates curl git openssl socat poppler-utils tini >/dev/null \
  && rm -rf /var/lib/apt/lists/*
 RUN set -e; \
     case "$TARGETARCH" in amd64) dir=x64 arch=x86_64 ;; arm64) dir=aarch64 arch=aarch64 ;; \
@@ -56,6 +56,8 @@ ENV JULIA_DEPOT_PATH=/srv/zemi/.julia:/opt/julia-depot: \
     ZEMI_CONFIG=/srv/zemi/.config/zemi/config.toml \
     ZEMI_REVISE=0 \
     PATH=/srv/zemi/.local/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
-# The entrypoint makes the mounted config folder the user's, then runs as that user.
+# The entrypoint makes the mounted config folder the user's, then runs as that user. tini is the
+# container's first process, so the processes whose parents have exited (git's, the agents') are
+# reaped, as an init would, wherever the container runs.
 USER root
-ENTRYPOINT ["/srv/zemi/Zemi.jl/deploy/docker-entrypoint.sh"]
+ENTRYPOINT ["/usr/bin/tini", "--", "/srv/zemi/Zemi.jl/deploy/docker-entrypoint.sh"]

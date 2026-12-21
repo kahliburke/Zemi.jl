@@ -338,7 +338,11 @@ and which Kaimon serves its tools and hosts its agents (`kaimon`: `:embedded`, o
 on this machine, which gives its tools to every session connected to it, with `/mcp` off), who may sign in (`sign_up`: `:invite`, only invited
 emails, or `:open`, anyone, as `default_role`), the emails made admins on their first sign-in, how
 long a session lasts, the proxies whose `X-Forwarded-*` headers are believed, and the `providers`
-people sign in with, and the `github_app` it reads private repositories as. `nightly_ingest` is the
+people sign in with, and the `github_app` it reads private repositories as. The repositories of
+codebases read from clones are fetched every `fetch_every` seconds; with `github_webhook_secret`
+(`"file:PATH"` or `"env:NAME"`), GitHub reports their pushes to `/hooks/github` and they are fetched
+then, so the fetches between are only for deliveries that went astray (by default every 15 minutes,
+else every minute). `nightly_ingest` is the
 time of night (`"HH:MM"`, in `timezone`) the linked codebases whose files changed are ingested (see
 [`nightly_ingest!`](@ref)); empty turns it off. `confine_agents` confines the processes of the
 agents the service's Kaimon starts, and of notebooks' workers, to their own folders (on Linux; see
@@ -358,6 +362,8 @@ Base.@kwdef struct SharedConfig
     trusted_proxies::Vector{String} = ["127.0.0.1", "::1"]
     providers::Vector{Provider} = Provider[]
     github_app::GitHubApp = GitHubApp()
+    github_webhook_secret::String = ""
+    fetch_every::Int = 60
     nightly_ingest::String = "02:00"
     timezone::String = "UTC"
     confine_agents::Bool = true
@@ -367,6 +373,7 @@ end
 function shared_config(t::AbstractDict; path = expand_home)
     d = SharedConfig()
     app = get(t, "github_app", Dict())
+    hook = String(get(t, "github_webhook_secret", ""))
     providers = map(get(t, "providers", [])) do p
         kind = Symbol(get(p, "kind", "oidc"))
         kw = Dict{Symbol,Any}(:name => String(p["name"]), :kind => kind, :issuer => rstrip(String(get(p, "issuer", "")), '/'),
@@ -387,6 +394,8 @@ function shared_config(t::AbstractDict; path = expand_home)
         trusted_proxies = String.(get(t, "trusted_proxies", d.trusted_proxies)), providers,
         github_app = GitHubApp(; client_id = String(get(app, "client_id", "")),
                                private_key = (k = String(get(app, "private_key", "")); isempty(k) ? k : path(k))),
+        github_webhook_secret = startswith(hook, "file:") ? "file:" * path(hook[6:end]) : hook,
+        fetch_every = Int(get(t, "fetch_every", isempty(hook) ? d.fetch_every : 900)),
         nightly_ingest = strip(String(get(t, "nightly_ingest", d.nightly_ingest))), timezone = String(get(t, "timezone", d.timezone)),
         confine_agents = get(t, "confine_agents", d.confine_agents) === true,
         offer_notifications = get(t, "offer_notifications", d.offer_notifications) === true)
@@ -1264,6 +1273,9 @@ function validate(c::Config)
     sh.kaimon in (:embedded, :external) || error("[shared] kaimon must be \"embedded\" or \"external\", got \"$(sh.kaimon)\"")
     allunique(p.name for p in sh.providers) || error("[shared] provider names must be unique")
     nightly_time(sh); time_zone(sh)
+    isempty(sh.github_webhook_secret) || occursin(r"^(file|env):.", sh.github_webhook_secret) ||
+        error("[shared] github_webhook_secret must be \"file:PATH\" or \"env:NAME\", not the secret itself")
+    sh.fetch_every >= 10 || error("[shared] fetch_every is seconds between fetches, at least 10, got $(sh.fetch_every)")
     for p in sh.providers
         p.kind in (:oidc, :github) || error("[shared] provider $(p.name): kind must be oidc or github, got $(p.kind)")
         p.kind == :oidc && isempty(p.issuer) && error("[shared] provider $(p.name): an oidc provider needs an issuer")

@@ -50,6 +50,8 @@ admins = ["you@example.org"]          # admins whenever they sign in (see The fi
 # sign_up = "open"                    # default "invite"
 # session_days = 14                   # how long a sign-in lasts
 # trusted_proxies = ["127.0.0.1", "::1"]   # whose X-Forwarded-* headers are believed
+# github_webhook_secret = "file:/srv/zemi/.config/zemi/github_webhook_secret"   # GitHub reports pushes (see Pushes)
+# fetch_every = 60                    # seconds between fetches of codebases' repositories (900 with a webhook secret)
 
 [[shared.providers]]
 name = "GitHub"
@@ -81,14 +83,25 @@ bucket = "kb-files"
 credentials = "/srv/zemi/.config/zemi/files_key"
 ```
 
-**GitHub App** (only for private codebases): *Contents: Read-only*, no webhook, private key at the
-path above, installed on the repositories. Link a project with
+**GitHub App** (only for private codebases): *Contents: Read-only*, private key at the path above,
+installed on the repositories. Link a project with
 `project_codebase(project, "https://github.com/owner/repo")`; `project_codebase(project,
 "github.com/<organization>")` lists the repositories of an organization the App is installed for, to
 choose from on the board. A repository the service hasn't read yet
 is cloned with the service's credentials, so adding one takes `paper.add`. A folder on the server, such
 as a checkout kept there, is read in place and added only by someone with `config.edit`. A codebase the App reads is
 shown only to the members of the projects linked to it (see [Serving](serving.md)).
+
+**Pushes.** The service fetches the repositories of linked codebases every `[shared] fetch_every`
+seconds (60 by default). With a webhook, GitHub reports each push and the codebase is fetched and its
+commits read at once; the fetches between are then only for deliveries that went astray (every 900
+seconds unless `fetch_every` says otherwise). Make a secret, `openssl rand -hex 32 >
+/srv/zemi/.config/zemi/github_webhook_secret` as `zemi`, and set `[shared] github_webhook_secret =
+"file:/srv/zemi/.config/zemi/github_webhook_secret"`. Then, either on the GitHub App (*Webhook*:
+active, URL `https://kb.example.org/hooks/github`, the secret; subscribe to *Push*, *Create* and
+*Delete* events), which covers every repository it is installed on, or on a repository (*Settings →
+Webhooks*: that URL, content type `application/json`, the secret, *Just the push event*). GitHub's
+*Recent Deliveries* shows each answer: 202 with the codebases fetched, 401 for a wrong secret.
 
 **Claude Code** for the service's agents, with its token in `service.env`:
 
@@ -189,6 +202,8 @@ that installs them, with their tokens in `service.env`.
 - Update: `git pull`, then the same `up -d --build`. The data, its backups, Julia's later installs,
   Qdrant's vectors and Ollama's models are volumes, kept across rebuilds.
 - An NVIDIA GPU for Ollama: uncomment its `deploy` lines in `compose.yaml`.
+- The image's first process is `tini`, which reaps the processes left without a parent (git's
+  maintenance, agents' children). Run elsewhere than compose, keep its entrypoint as it is.
 
 To try it on one machine, without a domain or Caddy, add `deploy/compose.local.yaml`: the service is
 at `http://localhost:8800` (`ZEMI_LOCAL_PORT` for another port), and anyone on the machine can sign

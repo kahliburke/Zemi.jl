@@ -1,5 +1,22 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- Fetching a codebase's repository no longer leaves a git process behind each time. Git 2.47 and
+  later start maintenance detached after every fetch; where the service is a container's first
+  process nothing reaped them. Zemi's git keeps maintenance in the foreground, and the image runs
+  `tini` as its first process.
+
+### Changed
+
+- A clone already up to date with its repository is not fetched: one `git ls-remote` asks.
+- `[shared] github_webhook_secret` turns on `/hooks/github`, where GitHub reports a repository's
+  pushes, from the GitHub App's webhook or the repository's; the codebases read from it are fetched
+  and their commits read at once. `[shared] fetch_every` sets the seconds between fetches of all the
+  clones: 60 by default, 900 with a webhook secret.
+
 ## 0.7.0
 
 ### Breaking

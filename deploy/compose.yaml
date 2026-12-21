@@ -22,7 +22,6 @@ services:
         ZEMI_BUILD_REVISION: ${ZEMI_BUILD_REVISION:-}
     image: zemi
     restart: unless-stopped
-    init: true
     depends_on: [qdrant, ollama]
     # For a first config, where there is none yet.
     environment:

@@ -59,11 +59,11 @@ percentile(m::RouteTimes, p::Real) = isempty(m.recent) ? nothing : sort(m.recent
     metric_route(req, parts) -> (route, waits)
 
 The route a request counts under, and whether it waits: an API request under the pattern it matched
-(`GET /api/tasks/:task`), signing in, MCP and an unknown API path under their first parts, and the
-site's pages as one.
+(`GET /api/tasks/:task`), signing in, MCP, GitHub's events and an unknown API path under their first
+parts, and the site's pages as one.
 """
 function metric_route(req::HTTP.Request, parts)
-    (isempty(parts) || !(parts[1] in ("api", "auth", "mcp"))) && return ("site", false)
+    (isempty(parts) || !(parts[1] in ("api", "auth", "mcp", "hooks"))) && return ("site", false)
     found = parts[1] == "api" ? find_route(req.method, parts) : nothing
     found === nothing || return (req.method * " " * first(found).pattern, first(found).waits)
     return (req.method * " /" * join(first(parts, 2), '/'), false)
@@ -97,6 +97,9 @@ function respond_service(kb::KB, req::HTTP.Request; shared::Bool)
             locked
         elseif !shared && oauth
             oauth_response(kb, sh, req, parts, params; owner = true)
+        elseif shared && parts == ["hooks", "github"]
+            # GitHub reporting a repository's pushes: the signature is the credential.
+            github_push_response(kb, req)
         elseif shared && parts == [".zemi", "tls"]
             hosted_tls_response(kb, params)
         elseif shared && !isempty(parts) && parts[1] == ".zemi" && hosted_project(kb, req) !== nothing

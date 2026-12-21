@@ -634,3 +634,80 @@ end
         close(kb)
     end
 end
+
+@zset "repository fetches and pushes" begin
+    HTTP, JSON = K.HTTP, K.JSON
+    origin = mktempdir()
+    gito(args...) = run(pipeline(`git -C $origin -c user.name=Ada -c user.email=ada@x.org -c commit.gpgsign=false -c tag.gpgsign=false $args`; stdout = devnull, stderr = devnull))
+    gito("init", "-q", "-b", "main")
+    write(joinpath(origin, "a.jl"), "f() = 1\n"); gito("add", "a.jl"); gito("commit", "-q", "-m", "Add f")
+    clone = joinpath(mktempdir(), "c")
+    K.git!(Dict{String,String}(), `clone --quiet -- file://$origin $clone`)
+    # Up to date, a clone is not fetched; a new commit or tag at its origin is fetched.
+    env = Dict{String,String}()
+    @test K.clone_current(env, clone)
+    write(joinpath(origin, "b.jl"), "g() = 2\n"); gito("add", "b.jl"); gito("commit", "-q", "-m", "Add g")
+    @test !K.clone_current(env, clone)
+    # Git's maintenance after the fetch runs before git returns, not detached from it.
+    trace = joinpath(mktempdir(), "trace.json")
+    K.git!(Dict("GIT_TRACE2_EVENT" => trace), `-C $clone fetch --quiet --prune --tags origin`)
+    @test occursin("\"maintenance\"", read(trace, String)) && !occursin("\"label\":\"detach\"", read(trace, String))
+    @test K.clone_current(env, clone)
+    gito("tag", "-a", "v1", "-m", "One")
+    @test !K.clone_current(env, clone)
+    K.git!(env, `-C $clone fetch --quiet --prune --tags origin`)
+    @test K.clone_current(env, clone)
+    gito("tag", "-d", "v1")                                   # gone there, so to be pruned here
+    @test !K.clone_current(env, clone)
+
+    # The config: a webhook's secret from a file or the environment, never in the config itself, and
+    # with one, the fetches between pushes far apart.
+    @test K.shared_config(Dict()).fetch_every == 60 && K.shared_config(Dict("fetch_every" => 120)).fetch_every == 120
+    @test K.shared_config(Dict("github_webhook_secret" => "env:HOOK")).fetch_every == 900
+    @test K.shared_config(Dict("github_webhook_secret" => "file:~/hook")).github_webhook_secret == "file:" * K.expand_home("~/hook")
+    @test_throws "not the secret itself" K.validate(K.Config(; shared = K.SharedConfig(; github_webhook_secret = "s3cret")))
+    @test_throws "at least 10" K.validate(K.Config(; shared = K.SharedConfig(; fetch_every = 1)))
+
+    # GitHub's deliveries, signed with the secret: a push names the codebases read from the repository's clone.
+    secret = joinpath(mktempdir(), "hook_secret")
+    write(secret, "s3cret\n")
+    kb = open_kb(temp_config(; shared = shared_config(github_webhook_secret = "file:$secret"), layers = Layer[]))
+    empty!(K.PUSHED)
+    try
+        K.SHARED_MODE[] = true
+        id = K.link_repository!(kb, "https://github.com/ada/tide.jl")
+        K.link_repository!(kb, "https://github.com/bea/tide.jl")
+        sign(body, key = "s3cret") = "sha256=" * bytes2hex(K.hmac_sha256(Vector{UInt8}(codeunits(key)), Vector{UInt8}(codeunits(body))))
+        deliver(event, body; signature = sign(body), method = "POST") =
+            K.respond_shared(kb, HTTP.Request(method, "/hooks/github", ["X-GitHub-Event" => event, "X-Hub-Signature-256" => signature,
+                                                                        "Content-Type" => "application/json"], body))
+        push = JSON.json(Dict("ref" => "refs/heads/main", "repository" => Dict("full_name" => "Ada/Tide.jl")))
+        @test deliver("push", push; signature = sign(push, "wrong")).status == 401
+        @test deliver("push", push; signature = "").status == 401
+        @test deliver("push", push; method = "GET").status == 405
+        @test isempty(K.take_pushed!())
+        @test deliver("ping", "{}").status == 200 && deliver("issues", "{}").status == 204
+        @test deliver("push", "payload=%7B%7D").status == 400       # sent as a form, not JSON
+        r = deliver("push", push)
+        @test r.status == 202 && JSON.parse(String(r.body))["fetching"] == [id]
+        @test K.take_pushed!() == [id] && isempty(K.take_pushed!())
+        @test deliver("delete", JSON.json(Dict("repository" => Dict("full_name" => "carl/other")))).status == 202 && isempty(K.take_pushed!())
+        # A loop waiting for its next turn is woken by a push.
+        t0 = time()
+        waited = Threads.@spawn K.pause(30; wake = () -> length(K.PUSHED) > 0)
+        deliver("push", push)
+        wait(waited)
+        @test time() - t0 < 10
+    finally
+        K.SHARED_MODE[] = false
+        empty!(K.PUSHED)
+        close(kb)
+    end
+    # Without a secret there is no such address.
+    kb = open_kb(temp_config(; shared = shared_config(), layers = Layer[]))
+    try
+        @test K.respond_shared(kb, HTTP.Request("POST", "/hooks/github", ["X-GitHub-Event" => "push"], "{}")).status == 404
+    finally
+        close(kb)
+    end
+end

@@ -29,22 +29,27 @@ the dataset, closing idle tutors) end quietly rather than report the knowledge b
 """
 const STOPPING = Ref(false)
 
-"Wait `seconds`, or until the process is stopping (see [`STOPPING`](@ref)), whichever comes first."
-function pause(seconds::Real)
+"""
+Wait `seconds`, or until the process is stopping (see [`STOPPING`](@ref)), whichever comes first;
+with `wake`, also until `wake()` is true, asked every second.
+"""
+function pause(seconds::Real; wake = nothing)
     until = time() + seconds
-    while !STOPPING[] && time() < until
-        sleep(min(5.0, until - time()))
+    step = wake === nothing ? 5.0 : 1.0
+    while !STOPPING[] && time() < until && (wake === nothing || !wake())
+        sleep(min(step, until - time()))
     end
 end
 
 """
-    every!(f, what; seconds) -> Task
+    every!(f, what; seconds, wake = nothing) -> Task
 
-Run `f()` now and every `seconds` after, on a thread of its own, until the process is stopping. A
+Run `f()` now and every `seconds` after, on a thread of its own, until the process is stopping, and
+sooner when `wake()` is true (see [`pause`](@ref)). A
 failure is warned of, as `what` failing, once until a run succeeds again. `f` runs in the newest
 world, so code revised since it started is the code it runs.
 """
-function every!(f, what::AbstractString; seconds::Real)
+function every!(f, what::AbstractString; seconds::Real, wake = nothing)
     return Threads.@spawn begin
         warned = false
         while !STOPPING[]
@@ -56,7 +61,7 @@ function every!(f, what::AbstractString; seconds::Real)
                 warned || @warn "$what failed; trying again" exception = e
                 warned = true
             end
-            pause(seconds)
+            pause(seconds; wake)
         end
     end
 end
