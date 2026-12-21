@@ -326,13 +326,14 @@ function github_push_response(kb::KB, req::HTTP.Request)
     isempty(spec) && return HTTP.Response(404)
     req.method == "POST" || return HTTP.Response(405)
     secret = resolve_key(spec, "[shared] github_webhook_secret")
-    signed = "sha256=" * bytes2hex(hmac_sha256(Vector{UInt8}(codeunits(secret)), req.body))
+    body = body_bytes(req)
+    signed = "sha256=" * bytes2hex(hmac_sha256(Vector{UInt8}(codeunits(secret)), body))
     same_secret(HTTP.header(req, "X-Hub-Signature-256", ""), signed) ||
         return json_response(Dict("error" => "Not signed with the webhook's secret"); status = 401)
     event = HTTP.header(req, "X-GitHub-Event", "")
     event == "ping" && return json_response(Dict("ok" => true))
     event in ("push", "create", "delete") || return HTTP.Response(204)
-    payload = try JSON.parse(String(copy(req.body))) catch; nothing end
+    payload = try JSON.parse(String(body)) catch; nothing end
     payload isa AbstractDict || return json_response(Dict("error" => "The webhook's content type must be application/json"); status = 400)
     repo = get(something(get(payload, "repository", nothing), Dict()), "full_name", "")
     ids = repository_codebases(kb, repo isa AbstractString ? repo : "")
