@@ -308,10 +308,6 @@ function repository_codebases(kb::KB, full_name::AbstractString)
     return filter(id -> codebase_dir(kb, id) == clone_dir(kb.config, id), ids)
 end
 
-"Whether strings `a` and `b` are the same, in a time that does not say how much of them is."
-same_secret(a::AbstractString, b::AbstractString) =
-    ncodeunits(a) == ncodeunits(b) && reduce(|, (x ⊻ y for (x, y) in zip(codeunits(a), codeunits(b))); init = 0x00) == 0x00
-
 """
     github_push_response(kb, req) -> HTTP.Response
 
