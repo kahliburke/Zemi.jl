@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.7.2
+
+### Fixed
+
+- The site builds when a paper's reference list holds a long run of digits, such as an ISBN.
+
 ## 0.7.1
 
 ### Fixed
