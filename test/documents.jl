@@ -573,6 +573,7 @@ end
     @test cites("D. Dee, Larval dispersal across fragmented reefs with protected corridors, J. Mar. Res. (2023).") == ("2401.00004", :title)
     @test cites("T. Ames et al., Mar. Biol. 57, 066001 (2017).") == ("2401.00005", :journal)
     @test cites("T. Ames et al., Mar. Biol. 58, 066001 (2017).") === nothing              # another volume
+    @test cites("T. Ames et al., Mar. Biol. 57, 066001 (2017), ISBN 9780444827623501300.") == ("2401.00005", :journal)
     @test cites("A. Lovelace, arXiv:2401.00001.") === nothing                             # not itself
     @test cites("Fast surveys of reefs") === nothing                                      # a short title alone does not match
     # An upload titled with its journal's name is not every paper that journal printed.

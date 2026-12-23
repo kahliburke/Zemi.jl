@@ -151,6 +151,10 @@ struct ReferenceIndex
     journals::Vector{Tuple{Set{Int},String,String}}       # (numbers, first author's surname, id)
 end
 
+# The numbers in a reference that can be a volume, a page, an article number or a year. A longer run of
+# digits (an ISBN, an identifier) is none of these.
+numbers_in(s::AbstractString) = Set(parse(Int, m.match) for m in eachmatch(r"(?<!\d)\d{1,9}(?!\d)", s))
+
 function ReferenceIndex(kb::KB)
     rows = query(kb, "SELECT doc_id, title, doi, journal_ref, authors FROM papers WHERE $(literature_sql())")
     arxiv = Dict(lowercase(r.doc_id) => r.doc_id for r in rows if is_arxiv_id(r.doc_id))
@@ -170,7 +174,7 @@ function ReferenceIndex(kb::KB)
     journals = Tuple{Set{Int},String,String}[]
     for r in rows
         (ismissing(r.journal_ref) || isempty(json_list(r.authors))) && continue
-        numbers = Set(parse(Int, m.match) for m in eachmatch(r"\d+", r.journal_ref))
+        numbers = numbers_in(r.journal_ref)
         surname = last(split(normalize_title(first(json_list(r.authors)))))
         # A volume, a page and a year at least, or the match would be too loose.
         length(numbers) >= 3 && any(n -> 1900 <= n <= 2100, numbers) && push!(journals, (numbers, surname, r.doc_id))
@@ -206,7 +210,7 @@ function cited_paper(ix::ReferenceIndex, ref::Reference; citing::AbstractString 
             occursin(r"^\s*(vol|volume|v|no|p|pp|art|article)?\s*\d", text[last(r):end]) || return (id, :title)
         end
     end
-    numbers = Set(parse(Int, m.match) for m in eachmatch(r"\d+", ref.text))
+    numbers = numbers_in(ref.text)
     for (ns, surname, id) in ix.journals
         id != citing && surname in words && issubset(ns, numbers) && return (id, :journal)
     end
