@@ -19,6 +19,8 @@ const CLI_HELP = """
                                          published dataset first); --unread also reads papers only recorded;
                                          --resummarize lets it replace agent summaries for more than a few
     zemi publish                         publish this knowledge base's stream of the dataset
+    zemi verify-project-files ORIGIN KEY compare this project's kept file names and bytes with a source Zemi,
+                                         using its project read grant in ZEMI_PROJECT_READ_TOKEN
     zemi pull                            import the dataset's streams
     zemi export FOLDER [ID]... [--findings KEY,...]
                                          write documents (every publishable one without IDs) to FOLDER as a
@@ -222,6 +224,14 @@ function cli(args::AbstractVector{<:AbstractString})
             done()
             println("Wrote $(r.documents) documents, $(r.links) links and $(r.findings) findings to $(rest[1])" *
                     (isempty(r.incomplete) ? "" : "; $(length(r.incomplete)) without vectors Qdrant no longer has: $(join(r.incomplete, ", "))"))
+        elseif cmd == "verify-project-files"
+            length(rest) == 2 || error("Usage: zemi verify-project-files HTTPS_ORIGIN PROJECT_KEY")
+            token = get(ENV, "ZEMI_PROJECT_READ_TOKEN", "")
+            isempty(token) && error("Set ZEMI_PROJECT_READ_TOKEN to the source project's read grant")
+            report = verify_project_files(kb(), ProjectFileStore(rest[1], rest[2], token))
+            println("Project files: $(report.source_files) at source, $(report.local_files) here; ",
+                    report.matches ? "names and bytes match" : "names or bytes differ")
+            return report.matches ? 0 : 1
         elseif cmd == "pull"
             r = pull!(kb(); progress = meter)
             done()

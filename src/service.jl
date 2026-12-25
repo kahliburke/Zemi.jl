@@ -89,6 +89,8 @@ function respond_service(kb::KB, req::HTTP.Request; shared::Bool)
         if length(parts) == 4 && parts[1:3] == ["api", "media", "upload"]
             # A file sent to an upload link: the link is its sender's credential (see media_upload).
             upload_response(kb, req, parts[4])
+        elseif shared && length(parts) >= 3 && parts[1:3] == ["federation", "v1", "projects"]
+            stream_private(project_stream_response(kb, req, parts))
         elseif !shared && oauth && parts != ["oauth", "authorize"]
             # Run for one person, a client connects as it would to the shared service: what it asks
             # here, before the owner has approved it, needs no key. Approving it does (below).
