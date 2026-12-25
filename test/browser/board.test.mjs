@@ -98,6 +98,26 @@ test('an edited note shows both timestamps and opens its earlier text', async ()
   } finally { await api(url + '/delete', {}) }
 })
 
+test('notes with the same number keep their own history and editor when switching tasks', async () => {
+  const { page, close } = await open('/projects#BR-1/901', '[data-event="901"]')
+  try {
+    const row = page.locator('[data-event="901"]')
+    const history = row.getByRole('button', { name: /^edited / })
+    await history.click()
+    await row.getByText('Earlier reading on BR-1', { exact: true }).waitFor()
+    await row.getByRole('button', { name: 'Edit this note' }).click()
+    await row.locator('.cm-content').fill('Unpublished draft on BR-1')
+    await page.evaluate(() => { location.hash = 'OT-1/901' })
+    await row.getByText('Revised reading on OT-1', { exact: true }).waitFor()
+    assert.equal(await history.getAttribute('aria-expanded'), 'false')
+    assert.equal(await row.locator('.kbp-note-editing').count(), 0)
+    await history.click()
+    await row.getByText('Earlier reading on OT-1', { exact: true }).waitFor()
+    await row.getByRole('button', { name: 'Edit this note' }).click()
+    assert.equal(await row.locator('.cm-content').innerText(), 'Revised reading on OT-1')
+  } finally { await close() }
+})
+
 test('the address opens a task, and switching projects follows', async () => {
   const { page, errors, close } = await open('/projects#BR-2', '.kbp-panel')
   assert.match(await page.locator('.kbp-panel').innerText(), /Scan the reef crest/)

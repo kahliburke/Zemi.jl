@@ -24,7 +24,7 @@ ENV["ZEMI_OWNER_EMAIL"] = "rowan@example.org"
 
 "Projects, tasks in every column, subtasks, a milestone, a plan with mathematics, an agent's question, a finding and a paper."
 function seed!(kb)
-    me, bot = K.person("Rowan"), K.agent("Claude for Rowan")
+    me, bot = K.person("Rowan"; id = ENV["ZEMI_OWNER_EMAIL"]), K.agent("Claude for Rowan")
     K.create_project!(kb, "Browser tests"; key = "BR", description = "Work the browser tests look at.", by = me)
     K.create_project!(kb, "Other"; key = "OT", by = me)
     K.put_record!(kb, "notes", (; key = "m1", title = "Reef crest review", date = "2026-10-02", sections = ["Notes" => "It held."],
@@ -39,6 +39,12 @@ function seed!(kb)
     K.note_task!(kb, t1, "Which transect first?"; kind = "question", by = bot)
     K.create_task!(kb, "OT", "Something else"; status = "ready", by = me)
     K.create_finding!(kb, "BR", "The crest is sharp"; body = "Measured with \$\\omega\$; see @BR-1.", task = t1, by = me)
+    # Two notes from different instances can have the same number in their respective tasks.
+    for ref in (t1, "OT-1")
+        n = K.note_task!(kb, ref, "Earlier reading on $ref"; by = me)
+        K.execute!(kb, "UPDATE task_events SET number = 901 WHERE task_id = ? AND number = ?", (K.task_ref(kb, ref), n))
+        K.edit_note!(kb, ref, 901, "Revised reading on $ref"; by = me)
+    end
     # A paper the references offer after the tasks.
     K.execute!(kb, """INSERT INTO papers (doc_id, title, authors, published, metadata_at, added_at, kind)
                       VALUES ('2609.00001', 'Patches of recovery on bleached reefs', '["Ada Lovelace"]', '2026-09-01', ?, ?, 'paper')""",
